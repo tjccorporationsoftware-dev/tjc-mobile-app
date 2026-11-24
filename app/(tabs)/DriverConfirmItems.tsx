@@ -1,20 +1,21 @@
+/**
+ * หน้ายืนยันส่งของของคนขับ (แอป) — ทำให้เหมือนหน้าเว็บ driver_confirm_items.php (ผู้ใช้สั่ง 19 พ.ย. 69 "ปรับฝั่งแอปให้เป็นปัจจุบัน")
+ *
+ * ข้อมูล: api_mobile.php get_delivery_detail (แต่ละบรรทัดมีช่อง form = กติกาเดียวกับเว็บ · includes/delivery_confirm_save.php)
+ * บันทึก: api_mobile.php update_project_items → dci_save_delivery ตัวเดียวกับเว็บ
+ *
+ * ต่อรายการ: ยอดในใบ = ส่งจริง + ตีกลับ + ขาด
+ *   ส่งจริง = กรอก (เริ่มที่ยอดเต็ม) · ตีกลับ = กรอกเอง (กลับคลัง / ส่งซ่อมร้านนอก + ชื่อร้าน) · ขาด = คิดให้อัตโนมัติ แก้ไม่ได้
+ *   ติ๊กรายการที่ส่งรอบนี้ (ใบเดียวไปหลายคัน): ไม่ติ๊ก = ยังรอส่ง คันอื่น/รอบหน้าบันทึกต่อได้ · ติ๊กรายการหลัก = รายการย่อยที่ตามมาติ๊กด้วย
+ *   รายการที่หน้าเช็คของส่งรับทราบของขาดแล้ว = ล็อกจำนวน (เพิ่มรูปได้)
+ * รูปรวมต่อหน้างาน: ส่งของ · ของตีกลับ (มีตีกลับ ต้องมีตอนบันทึกครั้งแรก) · ของขาด (มีขาด ต้องมีรูปของขาดอย่างน้อย 1 รูป รวม/รายรายการ) · งานเพิ่มเติม
+ * หน้ารายการ: แถวไม่มีรูปย่อ ปุ่มเล็ก "รูปจัดของ N / รูปของขาด N" กดดูรูปใหญ่ · หลักฐานการส่ง (รูปรวม) แสดงครั้งเดียวต่อหน้างาน
+ * ไม่ใช้ไอคอนประดับ (ตัวอักษร + สีบอกสถานะ)
+ */
 import * as ImagePicker from "expo-image-picker";
 import { LinearGradient } from "expo-linear-gradient";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import {
-  AlertCircle,
-  Building,
-  Calendar,
-  Camera,
-  CheckCircle,
-  ChevronLeft,
-  MapPin,
-  Package,
-  Phone,
-  User,
-  Wrench,
-  XCircle,
-} from "lucide-react-native";
+import { ChevronLeft } from "lucide-react-native";
 import React, { useEffect, useState } from "react";
 import {
   Alert,
@@ -34,115 +35,233 @@ import {
 import axios from "axios";
 import { API_BASE, IMG_BASE_URL } from "../../constants/config";
 
+// ---------- ชนิดข้อมูล ----------
+type ReturnType_ = "warehouse" | "repair";
+type Line = {
+  id: number;
+  name: string;
+  is_sub: boolean;
+  max_qty: number;
+  unit: string;
+  actual_qty: number;
+  returned_qty: number;
+  missing_qty: number;
+  return_type: ReturnType_;
+  repair_shop: string;
+  note: string;
+  status: string;
+  proof_image: string | null;
+  damaged_image: string | null;
+  work_image: string | null;
+  work_note: string;
+  missing_image: string | null;
+  missing_group_image: string | null;
+  missing_acked: boolean;
+  missing_ack_by: string;
+};
+type Photo = { src: string; cap: string };
+type ExtraPhoto = { src: string; by: string; at: string };
+type ExtraSub = { id: number; name: string; qty: number; unit: string; parent: string; photos: ExtraPhoto[] };
+type Extras = { project: number; round: number; photos: Record<string, ExtraPhoto[]>; subs: Record<string, ExtraSub[]>; other_subs: ExtraSub[]; sub_photos: Record<string, ExtraPhoto[]> };
+type LineState = { on: boolean; a: string; b: string; type: ReturnType_; shop: string; note: string; miss: string[] };
+type FormState = {
+  edit: boolean;
+  ids: number[];
+  lines: Record<number, LineState>;
+  proof: string[];
+  back: string[];
+  miss: string[];
+  work: string[];
+  workNote: string;
+  error: string;
+  busy: boolean;
+};
+type Project = { key: string; rows: any[] };
+
+const PENDING = "กำลังจัดส่ง";
+const MAX_NEW_FILES = 20; // php max_file_uploads
+const EMPTY_EXTRAS: Extras = { project: 0, round: 0, photos: {}, subs: {}, other_subs: [], sub_photos: {} };
+
+// ---------- ตัวช่วย ----------
+const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+const fmt = (n: number) => String(round2(n));
+function parseNum(text: string): number | null {
+  const t = String(text ?? "").replace(/,/g, "").trim();
+  if (t === "") return null;
+  const n = Number(t);
+  return Number.isFinite(n) && n >= 0 ? round2(n) : NaN;
+}
+const splitList = (v: string | null | undefined): string[] =>
+  String(v || "").split(",").map((s) => s.trim()).filter((s) => s && s !== "null");
+const unitText = (u: string) => (u && u !== "-" ? " " + u : "");
+const isKept = (uri: string) => uri.startsWith("http");
+
+/** URL รูป: เซิร์ฟเวอร์ส่ง URL เต็มมาแล้ว · ชื่อไฟล์เปล่า (กันไว้) = โฟลเดอร์ uploads/delivery_proofs (IMG_BASE_URL ลงท้าย /uploads อยู่แล้ว) */
+function toUri(v: string): string {
+  if (!v) return "";
+  if (/^(https?:|file:|data:|content:)/.test(v)) return v;
+  const base = IMG_BASE_URL.replace(/\/+$/, "");
+  const clean = v.replace(/['"]/g, "").trim().replace(/^\/?(uploads\/)+/, "");
+  return `${base}/${clean.includes("/") ? clean : "delivery_proofs/" + clean}`;
+}
+
+/** ข้อมูลบรรทัด: ช่อง form จากเซิร์ฟเวอร์ (กติกาเดียวกับเว็บ) · เซิร์ฟเวอร์รุ่นเก่าไม่มี form = คิดจากช่องดิบแบบเดิม */
+function lineOf(row: any): Line {
+  if (row && row.form) {
+    const f = row.form;
+    return { ...f, max_qty: Number(f.max_qty) || 0, actual_qty: Number(f.actual_qty) || 0, returned_qty: Number(f.returned_qty) || 0, missing_qty: Number(f.missing_qty) || 0 };
+  }
+  const isSub = !!row.sub_item_id || !!row.is_check_sub;
+  let note = String(row.driver_note || "");
+  let shop = "";
+  const m = note.match(/^\[ส่งซ่อม:\s*([^\]]*)\]\s*/);
+  if (m) {
+    shop = m[1].trim();
+    note = note.slice(m[0].length);
+  } else note = note.replace(/^\[ส่งกลับคลัง\]\s*/, "");
+  const max = Number(row.delivery_qty) || 0;
+  const actual = Number(row.actual_qty) || 0;
+  const repair = row.delivery_status === "ส่งซ่อมร้านนอก";
+  return {
+    id: Number(row.id),
+    name: String(isSub ? row.sub_item_name || String(row.main_item_name || "").replace(/^↳\s*/, "") : row.main_item_name || ""),
+    is_sub: isSub,
+    max_qty: max,
+    unit: isSub ? (row.is_check_sub ? row.unit || "-" : "-") : row.unit || "",
+    actual_qty: actual,
+    returned_qty: repair ? round2(Math.max(0, max - actual)) : Number(row.damaged_qty) || 0,
+    missing_qty: 0,
+    return_type: repair ? "repair" : "warehouse",
+    repair_shop: shop,
+    note: note.trim(),
+    status: row.delivery_status || "",
+    proof_image: row.proof_image,
+    damaged_image: row.damaged_image,
+    work_image: row.work_image,
+    work_note: row.work_note || "",
+    missing_image: null,
+    missing_group_image: null,
+    missing_acked: false,
+    missing_ack_by: "",
+  };
+}
+
+/** สถานะบรรทัด → [ชื่อสี, ป้าย] (เหมือนเว็บ) */
+function stateOf(status: string): [string, string] {
+  if (status === PENDING) return ["pending", "รอส่ง"];
+  if (status === "ส่งสำเร็จ") return ["done", "ส่งครบ"];
+  if (status === "ส่งซ่อมร้านนอก") return ["repair", "ส่งซ่อม"];
+  if (status === "มีปัญหา/ส่งไม่ครบ") return ["issue", "ส่งไม่ครบ"];
+  return ["other", status || "-"];
+}
+const ST_COLOR: Record<string, { bar: string; bg: string; ink: string }> = {
+  pending: { bar: "#f59e0b", bg: "#fef3c7", ink: "#92400e" },
+  done: { bar: "#10b981", bg: "#dcfce7", ink: "#166534" },
+  issue: { bar: "#ef4444", bg: "#fee2e2", ink: "#991b1b" },
+  repair: { bar: "#f97316", bg: "#ffedd5", ink: "#9a3412" },
+  other: { bar: "#94a3b8", bg: "#f1f5f9", ink: "#334155" },
+};
+
+const thaiWhen = (at: string) => {
+  const m = String(at || "").match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}:\d{2})/);
+  return m ? `${m[3]}/${m[2]}/${Number(m[1]) + 543} ${m[4]}` : "";
+};
+const extraPhotos = (list: ExtraPhoto[] | undefined, cap: string): Photo[] =>
+  (list || []).map((p) => ({ src: toUri(p.src), cap: [cap, p.by || p.at ? "ถ่ายโดย " + [p.by, thaiWhen(p.at)].filter(Boolean).join(" ") : ""].filter(Boolean).join(" · ") }));
+
+// ---------- ชิ้นส่วนหน้าจอ (อยู่นอกหน้า: ถ้าประกาศในหน้า ทุกครั้งที่พิมพ์ ช่องกรอกจะถูกสร้างใหม่ คีย์บอร์ดปิดเอง) ----------
+type OpenViewer = (list: Photo[], index?: number) => void;
+
+function PicButton({ label, list, onOpen }: { label: string; list: Photo[]; onOpen: OpenViewer }) {
+  if (!list.length) return null;
+  return (
+    <TouchableOpacity style={s.picBtn} onPress={() => onOpen(list)} accessibilityRole="button" accessibilityLabel={`ดู${label} ${list.length} รูป`}>
+      <Text style={s.picBtnText}>
+        {label} <Text style={s.picBtnNum}>{list.length}</Text>
+      </Text>
+    </TouchableOpacity>
+  );
+}
+
+function Thumbs({ list, onOpen, onRemove }: { list: string[]; onOpen: OpenViewer; onRemove?: (i: number) => void }) {
+  return (
+    <View style={s.thumbRow}>
+      {list.map((uri, i) => (
+        <View key={uri + i} style={s.thumbWrap}>
+          <TouchableOpacity onPress={() => onOpen(list.map((x) => ({ src: x, cap: "" })), i)} activeOpacity={0.8} accessibilityRole="imagebutton" accessibilityLabel={`ดูรูปที่ ${i + 1}`}>
+            <Image source={{ uri }} style={s.thumb} />
+          </TouchableOpacity>
+          {onRemove && (
+            <TouchableOpacity style={s.thumbX} onPress={() => onRemove(i)} accessibilityRole="button" accessibilityLabel={`ลบรูปที่ ${i + 1}`}>
+              <Text style={s.thumbXText}>×</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function Picker({ title, hint, tone, list, onAdd, onRemove, onOpen, inset }: { title: string; hint?: string; tone: string; list: string[]; onAdd: () => void; onRemove: (i: number) => void; onOpen: OpenViewer; inset?: boolean }) {
+  return (
+    <View style={[s.picker, { borderColor: tone }, inset && { marginHorizontal: 0 }]}>
+      <View style={s.pickerHead}>
+        <Text style={s.pickerTitle}>{title}</Text>
+        <Text style={s.pickerCount}>{list.length ? list.length + " รูป" : "ยังไม่มีรูป"}</Text>
+      </View>
+      {!!hint && <Text style={s.pickerHint}>{hint}</Text>}
+      <View style={s.thumbRow}>
+        <Thumbs list={list} onRemove={onRemove} onOpen={onOpen} />
+        <TouchableOpacity style={s.addTile} onPress={onAdd} accessibilityRole="button" accessibilityLabel={"ถ่าย/เลือกรูป " + title}>
+          <Text style={s.addPlus}>+</Text>
+          <Text style={s.addText}>ถ่าย/เลือกรูป</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}
+
+function Stepper({ value, onChange, onStep, tone, disabled, label }: { value: string; onChange: (t: string) => void; onStep: (d: number) => void; tone: string; disabled: boolean; label: string }) {
+  return (
+    <View style={[s.step, { borderColor: tone }, disabled && { opacity: 0.55 }]}>
+      <TouchableOpacity style={s.stepBtn} onPress={() => onStep(-1)} disabled={disabled} accessibilityRole="button" accessibilityLabel={"ลด " + label}>
+        <Text style={[s.stepBtnText, { color: tone }]}>−</Text>
+      </TouchableOpacity>
+      <TextInput style={s.stepInput} value={value} onChangeText={onChange} keyboardType="decimal-pad" selectTextOnFocus editable={!disabled} accessibilityLabel={label} />
+      <TouchableOpacity style={s.stepBtn} onPress={() => onStep(1)} disabled={disabled} accessibilityRole="button" accessibilityLabel={"เพิ่ม " + label}>
+        <Text style={[s.stepBtnText, { color: tone }]}>+</Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
 export default function DriverConfirmItems() {
   const { do_no } = useLocalSearchParams();
-  const [items, setItems] = useState<any[]>([]);
   const router = useRouter();
-
-  const [itemStates, setItemStates] = useState<Record<string, any>>({});
-  const [projectSuccessImages, setProjectSuccessImages] = useState<Record<string, string[]>>({});
-  const [projectDmgImages, setProjectDmgImages] = useState<Record<string, string[]>>({});
-  const [projectWorkImages, setProjectWorkImages] = useState<Record<string, string[]>>({});
-  const [projectWorkNotes, setProjectWorkNotes] = useState<Record<string, string>>({});
-
-  // 🌟 เพิ่ม State ควบคุมการเปิด-ปิด โหมดแก้ไข ของแต่ละหน้างาน
-  const [editingProjects, setEditingProjects] = useState<Record<string, boolean>>({});
-
-  // State for image viewer
-  const [selectedImage, setSelectedImage] = useState<string | null>(null);
-
+  const [rows, setRows] = useState<any[]>([]);
+  const [extras, setExtras] = useState<Extras>(EMPTY_EXTRAS);
+  // ลิงก์แผนที่จากตารางจัดส่ง (GPS ปลายทาง) · ไม่มี = ไม่มีปุ่มเปิดแผนที่ (20 พ.ย. 69 ตามเว็บ)
+  const [mapLink, setMapLink] = useState("");
+  // ปิดจ๊อบบิลนี้ = งานตารางงานขนส่งของใบนี้ส่งเสร็จแล้ว (เว็บ 21 พ.ย. 69 "ปิดงานจริง") · jobs 0 = ไม่มีปุ่ม
+  const [job, setJob] = useState<{ jobs: number; open: number; pending: number; must: number; closed_at: string } | null>(null);
+  const [jobBusy, setJobBusy] = useState(false);
+  const [forms, setForms] = useState<Record<string, FormState>>({});
+  const [viewer, setViewer] = useState<{ list: Photo[]; index: number } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   // รับของคืนจากหน้างาน (ขากลับ) ที่ขึ้นในใบนี้ (get_delivery_detail → returns · เว็บ driver_confirm_items.php เหมือนกัน)
   const [doReturns, setDoReturns] = useState<{ pickable: boolean; list: any[] }>({ pickable: false, list: [] });
   const [pickReturn, setPickReturn] = useState<{ id: number; label: string; max: number; qty: string; busy: boolean; error: string } | null>(null);
 
-  // ฟังก์ชันสำหรับดึงข้อมูล (แยกออกมาเพื่อให้เรียกใช้ใหม่ได้ตอนบันทึกเสร็จ)
   const fetchDeliveryDetail = () => {
-    return fetch(`${API_BASE}/api_mobile.php?action=get_delivery_detail&do_no=${do_no}`)
+    return fetch(`${API_BASE}/api_mobile.php?action=get_delivery_detail&do_no=${encodeURIComponent(String(do_no))}`)
       .then((res) => res.json())
       .then((json) => {
-        const fetchedItems = json.data || [];
-        setItems(fetchedItems);
+        setRows(Array.isArray(json.data) ? json.data : []);
         setDoReturns(json.returns && Array.isArray(json.returns.list) ? json.returns : { pickable: false, list: [] });
-
-        const initialStates: Record<string, any> = {};
-
-        // 🌟 1. เตรียมตัวแปรเพื่อเก็บรูปภาพเดิมแยกตามโปรเจกต์
-        const sImgs: Record<string, string[]> = {};
-        const dImgs: Record<string, string[]> = {};
-        const wImgs: Record<string, string[]> = {};
-        const wNotes: Record<string, string> = {};
-
-        fetchedItems.forEach((item: any) => {
-          const pId = item.project_id || item.project_name || "ไม่ระบุโครงการ";
-
-          // 🌟 โหลดรูปภาพเดิมเข้า State (ดึงแค่จากไอเทมแรกก็พอเพราะเซฟเหมือนกันทั้งโปรเจกต์)
-          if (!sImgs[pId] && item.proof_image && item.proof_image !== "null") {
-            sImgs[pId] = item.proof_image.split(',').filter(Boolean).map((img: string) => getImageUri(img));
-          }
-          if (!dImgs[pId] && item.damaged_image && item.damaged_image !== "null") {
-            dImgs[pId] = item.damaged_image.split(',').filter(Boolean).map((img: string) => getImageUri(img));
-          }
-          if (!wImgs[pId] && item.work_image && item.work_image !== "null") {
-            wImgs[pId] = item.work_image.split(',').filter(Boolean).map((img: string) => getImageUri(img));
-          }
-          // โหลดหมายเหตุงานเพิ่มเติมเข้า State
-          if (!wNotes[pId] && item.work_note) {
-            wNotes[pId] = item.work_note;
-          }
-
-          // 🌟 แกะข้อมูลเดิมมาใส่คืน
-          let rType = "warehouse";
-          let rShop = "";
-          let cleanNote = item.driver_note || "";
-
-          if (item.delivery_status === 'ส่งซ่อมร้านนอก') {
-            rType = "repair";
-            const match = cleanNote.match(/\[ส่งซ่อม:\s*(.*?)\]/);
-            if (match) {
-              rShop = match[1];
-              cleanNote = cleanNote.replace(/\[ส่งซ่อม:\s*.*?\]\s*/, '');
-            }
-          } else if (cleanNote.startsWith('[ส่งกลับคลัง]')) {
-            cleanNote = cleanNote.replace(/\[ส่งกลับคลัง\]\s*/, '');
-          }
-
-          // ดึงชื่อคนแก้ไขตรงๆ จากฐานข้อมูลเลย
-          let editedByStr = item.edited_by || "";
-
-          const isSaved = item.delivery_status && item.delivery_status !== "กำลังจัดส่ง";
-          let aQty = "";
-          let dQty = "";
-
-          if (isSaved) {
-            if (item.actual_qty !== null && item.actual_qty !== undefined) {
-              const pA = parseFloat(item.actual_qty);
-              if (!isNaN(pA)) aQty = pA.toString();
-            }
-            if (item.damaged_qty !== null && item.damaged_qty !== undefined) {
-              const pD = parseFloat(item.damaged_qty);
-              if (!isNaN(pD)) dQty = pD.toString();
-            }
-          }
-
-          initialStates[item.id] = {
-            actualQty: aQty,
-            damagedQty: dQty,
-            returnType: rType,
-            repairShop: rShop,
-            note: cleanNote.trim(),
-            editedBy: editedByStr,
-          };
-        });
-
-        setItemStates(initialStates);
-
-        // 🌟 2. เซ็ตค่ารูปภาพและงานเพิ่มเติมลง State หลัก
-        setProjectSuccessImages(sImgs);
-        setProjectDmgImages(dImgs);
-        setProjectWorkImages(wImgs);
-        setProjectWorkNotes(wNotes);
+        setExtras(json.extras && typeof json.extras === "object" ? { ...EMPTY_EXTRAS, ...json.extras } : EMPTY_EXTRAS);
+        setMapLink(typeof json.map_link === "string" && /^https?:\/\//i.test(json.map_link) ? json.map_link : "");
+        setJob(json.job && typeof json.job === "object" ? json.job : null);
       })
       .catch((err) => {
         Alert.alert("ข้อผิดพลาด", "ไม่สามารถโหลดข้อมูลได้");
@@ -151,9 +270,7 @@ export default function DriverConfirmItems() {
   };
 
   useEffect(() => {
-    if (do_no) {
-      fetchDeliveryDetail();
-    }
+    if (do_no) fetchDeliveryDetail();
   }, [do_no]);
 
   const onRefresh = () => {
@@ -161,998 +278,903 @@ export default function DriverConfirmItems() {
     fetchDeliveryDetail()?.finally(() => setRefreshing(false));
   };
 
-  const getDamagedQty = (id: string, maxQty: number) => {
-    const state = itemStates[id];
-    if (state?.damagedQty !== undefined && state?.damagedQty !== "") {
-      const dmg = parseFloat(state.damagedQty) || 0;
-      return dmg > 0 ? dmg : 0;
+  // ---------- หน้างานในใบ ----------
+  const projects: Project[] = [];
+  rows.forEach((row) => {
+    const key = String(row.project_id || row.project_name || "ไม่ระบุโครงการ");
+    let p = projects.find((x) => x.key === key);
+    if (!p) {
+      p = { key, rows: [] };
+      projects.push(p);
     }
-    if (state?.actualQty === "" || state?.actualQty === undefined) return 0;
-    const actual = parseFloat(state.actualQty) || 0;
-    const damaged = maxQty - actual;
-    return damaged > 0 ? damaged : 0;
+    p.rows.push(row);
+  });
+  const pendingCount = rows.filter((r) => r.delivery_status === PENDING).length;
+  const problemCount = rows.filter((r) => ["issue", "repair"].includes(stateOf(r.delivery_status)[0])).length;
+  const displayDoNo = typeof do_no === "string" ? do_no.split("-")[1] || do_no : String(do_no || "");
+
+  // ---------- รับของคืน: ห้ามส่ง/ต้องนำกลับ (must) การ์ดบนสุด · ที่เหลือการ์ดท้ายหน้า ----------
+  const mustReturns = doReturns.list.filter((r: any) => r.must);
+  const otherReturns = doReturns.list.filter((r: any) => !r.must);
+  const renderReturnRow = (r: any) => {
+    const picked = r.status === "picked";
+    const qty = Number(picked ? r.picked_qty : r.qty) || 0;
+    const qtyText = String(Math.round(qty * 100) / 100);
+    const state = picked ? " · รับคืนแล้ว โดย " + r.picked_by : r.must ? " · นำกลับ" : " · รอรับคืน";
+    return (
+      <View key={r.id} style={[s.returnRow, picked && { opacity: 0.65 }]}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text style={s.returnName}>
+            {r.name} <Text style={[s.returnQty, picked && { color: "#059669" }]}>{qtyText} {r.unit}</Text>
+          </Text>
+          <Text style={s.returnMeta}>{(r.reason === "deleted" ? "ลบรายการแล้ว" : r.reason === "cancel" ? "ยกเลิกรายการ" : "แก้จำนวนลด") + state}</Text>
+        </View>
+        {!picked && doReturns.pickable && (
+          <TouchableOpacity
+            style={s.returnBtn}
+            onPress={() => setPickReturn({ id: Number(r.id), label: r.name + " (" + r.unit + ")", max: qty, qty: qtyText, busy: false, error: "" })}
+            accessibilityRole="button"
+            accessibilityLabel={"รับคืนแล้ว " + r.name}
+          >
+            <Text style={s.returnBtnText}>รับคืนแล้ว</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    );
   };
 
-  const handleItemChange = (id: string, field: string, value: string) => {
-    setItemStates((prev) => ({
+  // ---------- ฟอร์มบันทึกส่งของ (ต่อหน้างาน) ----------
+  const openForm = (project: Project, edit: boolean) => {
+    // รายการถูกลบหลังขึ้นรถ (ห้ามส่ง ต้องนำกลับ · เว็บ 21 พ.ย. 69): กดรับคืนให้ครบก่อนจึงบันทึกส่งของได้ (เซิร์ฟเวอร์ตรวจซ้ำ)
+    if (!edit && doReturns.list.some((r: any) => r.must)) {
+      Alert.alert("ยังมีรายการห้ามส่ง", "กด \"รับคืนแล้ว\" รายการที่ถูกลบให้ครบก่อน จึงบันทึกส่งของได้");
+      return;
+    }
+    const target = project.rows.filter((r) => (edit ? r.delivery_status !== PENDING : r.delivery_status === PENDING));
+    const lines: Record<number, LineState> = {};
+    target.forEach((r) => {
+      const ln = lineOf(r);
+      const a = edit ? Math.min(ln.max_qty, ln.actual_qty) : ln.max_qty;
+      const b = edit ? Math.min(round2(ln.max_qty - a), ln.returned_qty) : 0;
+      lines[ln.id] = {
+        on: edit, // บันทึกครั้งแรกเริ่มไม่ติ๊ก (ใบเดียวหลายคัน) · แก้ไข = ทุกรายการ ไม่มีช่องติ๊ก
+        a: fmt(a),
+        b: b ? fmt(b) : "0",
+        type: ln.return_type,
+        shop: ln.repair_shop,
+        note: ln.note,
+        miss: edit ? splitList(ln.missing_image).map(toUri) : [],
+      };
+    });
+    // รูปรวม/งานเพิ่มเติม: รวมจากทุกบรรทัด (สองคันบันทึกคนละครั้ง รูปของแต่ละคันอยู่คนละบรรทัด)
+    const union = (pick: (ln: Line) => string | null) => Array.from(new Set(target.flatMap((r) => splitList(pick(lineOf(r))).map(toUri))));
+    setForms((prev) => ({
       ...prev,
-      [id]: { ...prev[id], [field]: value },
+      [project.key]: {
+        edit,
+        ids: target.map((r) => Number(r.id)),
+        lines,
+        proof: union((ln) => ln.proof_image),
+        back: union((ln) => ln.damaged_image),
+        miss: union((ln) => ln.missing_group_image),
+        work: union((ln) => ln.work_image),
+        workNote: Array.from(new Set(target.map((r) => String(lineOf(r).work_note || "").trim()).filter(Boolean))).join("\n"),
+        error: "",
+        busy: false,
+      },
     }));
   };
 
-  const pickImage = (type: "success" | "dmg" | "work", projectId: string) => {
-    Alert.alert("เลือกรูปภาพ", "คุณต้องการอัปโหลดรูปภาพด้วยวิธีใด?", [
-      {
-        text: "📷 ถ่ายรูปใหม่",
-        onPress: async () => {
-          const cameraStatus = await ImagePicker.requestCameraPermissionsAsync();
-          if (!cameraStatus.granted) {
-            Alert.alert("แจ้งเตือน", "กรุณาอนุญาตให้แอปเข้าถึงกล้องครับ");
-            return;
-          }
+  const closeForm = (key: string, ask: boolean) => {
+    const done = () =>
+      setForms((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    if (!ask) return done();
+    Alert.alert("ทิ้งข้อมูลที่กรอก?", "จำนวนและรูปที่เลือกไว้ยังไม่ได้บันทึก", [
+      { text: "กรอกต่อ", style: "cancel" },
+      { text: "ทิ้ง ปิดฟอร์ม", style: "destructive", onPress: done },
+    ]);
+  };
 
-          let result = await ImagePicker.launchCameraAsync({ quality: 0.5 });
-          if (!result.canceled) {
-            const uri = result.assets[0].uri;
-            if (type === "success") setProjectSuccessImages((prev) => ({ ...prev, [projectId]: [...(prev[projectId] || []), uri] }));
-            if (type === "dmg") setProjectDmgImages((prev) => ({ ...prev, [projectId]: [...(prev[projectId] || []), uri] }));
-            if (type === "work") setProjectWorkImages((prev) => ({ ...prev, [projectId]: [...(prev[projectId] || []), uri] }));
-          }
+  const patchForm = (key: string, fn: (f: FormState) => FormState) =>
+    setForms((prev) => (prev[key] ? { ...prev, [key]: fn(prev[key]) } : prev));
+  const patchLine = (key: string, id: number, change: Partial<LineState>) =>
+    patchForm(key, (f) => ({ ...f, error: "", lines: { ...f.lines, [id]: { ...f.lines[id], ...change } } }));
+
+  // ติ๊ก/เอาติ๊กออกทีละรายการ · รายการย่อยระดับเดียวกับรายการหลัก ติ๊กแยกกัน (เว็บ 21 พ.ย. 69 "จัดส่งไม่สนเรื่องย่อย")
+  const toggleLine = (_project: Project, key: string, id: number, on: boolean) =>
+    patchForm(key, (f) => ({ ...f, lines: { ...f.lines, [id]: { ...f.lines[id], on } }, error: "" }));
+
+  // ส่งจริงไม่เกินที่ต้องส่ง · ตีกลับไม่เกินที่เหลือหลังส่งจริง · ขาดคิดใหม่ทันที
+  const missOf = (st: LineState, ln: Line): number | null => {
+    const a = parseNum(st.a);
+    const b = parseNum(st.b);
+    if (a == null || Number.isNaN(a)) return null;
+    return Math.max(0, round2(ln.max_qty - a - (b == null || Number.isNaN(b) ? 0 : b)));
+  };
+  const setQty = (key: string, ln: Line, st: LineState, which: "a" | "b", text: string) => {
+    const clean = text.replace(/[^0-9.]/g, "");
+    let a = which === "a" ? clean : st.a;
+    let b = which === "b" ? clean : st.b;
+    const an = parseNum(a);
+    if (which === "a" && an != null && !Number.isNaN(an) && an > ln.max_qty) a = fmt(ln.max_qty);
+    const room = round2(ln.max_qty - (parseNum(a) || 0));
+    const bn = parseNum(b);
+    if (bn != null && !Number.isNaN(bn) && bn > room) b = fmt(room);
+    patchLine(key, ln.id, { a, b });
+  };
+  const stepQty = (key: string, ln: Line, st: LineState, which: "a" | "b", delta: number) => {
+    let a = parseNum(st.a) || 0;
+    let b = parseNum(st.b) || 0;
+    if (which === "a") {
+      a = Math.min(ln.max_qty, Math.max(0, round2(a + delta)));
+      b = Math.min(b, round2(ln.max_qty - a));
+    } else b = Math.min(round2(ln.max_qty - a), Math.max(0, round2(b + delta)));
+    patchLine(key, ln.id, { a: fmt(a), b: fmt(b) });
+  };
+
+  // ถ่าย/เลือกรูป → เพิ่มเข้า list ที่กำหนด
+  const pickImage = (add: (uris: string[]) => void) => {
+    Alert.alert("เลือกรูปภาพ", "ต้องการเพิ่มรูปด้วยวิธีใด?", [
+      {
+        text: "ถ่ายรูปใหม่",
+        onPress: async () => {
+          const perm = await ImagePicker.requestCameraPermissionsAsync();
+          if (!perm.granted) return Alert.alert("แจ้งเตือน", "กรุณาอนุญาตให้แอปเข้าถึงกล้อง");
+          const result = await ImagePicker.launchCameraAsync({ quality: 0.5 });
+          if (!result.canceled) add([result.assets[0].uri]);
         },
       },
       {
-        text: "🖼️ เลือกจากคลังรูปภาพ",
+        text: "เลือกจากคลังรูปภาพ",
         onPress: async () => {
-          const galleryStatus = await ImagePicker.requestMediaLibraryPermissionsAsync();
-          if (!galleryStatus.granted) {
-            Alert.alert("แจ้งเตือน", "กรุณาอนุญาตให้แอปเข้าถึงคลังรูปภาพครับ");
-            return;
-          }
-
-          let result = await ImagePicker.launchImageLibraryAsync({
-            mediaTypes: ['images'],
-            quality: 0.5,
-            allowsMultipleSelection: true,
-          });
-
-          if (!result.canceled) {
-            const selectedUris = result.assets.map((asset) => asset.uri);
-            if (type === "success") setProjectSuccessImages((prev) => ({ ...prev, [projectId]: [...(prev[projectId] || []), ...selectedUris] }));
-            if (type === "dmg") setProjectDmgImages((prev) => ({ ...prev, [projectId]: [...(prev[projectId] || []), ...selectedUris] }));
-            if (type === "work") setProjectWorkImages((prev) => ({ ...prev, [projectId]: [...(prev[projectId] || []), ...selectedUris] }));
-          }
+          const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+          if (!perm.granted) return Alert.alert("แจ้งเตือน", "กรุณาอนุญาตให้แอปเข้าถึงคลังรูปภาพ");
+          const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 0.5, allowsMultipleSelection: true });
+          if (!result.canceled) add(result.assets.map((x) => x.uri));
         },
       },
       { text: "ยกเลิก", style: "cancel" },
     ]);
   };
 
-  const removeImage = (type: "success" | "dmg" | "work", index: number, projectId: string) => {
-    if (type === "success") setProjectSuccessImages((prev) => ({ ...prev, [projectId]: prev[projectId].filter((_, i) => i !== index) }));
-    if (type === "dmg") setProjectDmgImages((prev) => ({ ...prev, [projectId]: prev[projectId].filter((_, i) => i !== index) }));
-    if (type === "work") setProjectWorkImages((prev) => ({ ...prev, [projectId]: prev[projectId].filter((_, i) => i !== index) }));
+  // ปิดจ๊อบ / ยกเลิกปิดจ๊อบ (api_mobile.php close_delivery_job · เหมือนเว็บ close_job/reopen_job)
+  const runJob = (reopen: boolean) => {
+    Alert.alert(reopen ? "ยกเลิกปิดจ๊อบ?" : "ปิดจ๊อบบิลนี้?", reopen ? 'งานในตารางงานขนส่งของใบนี้จะกลับเป็น "กำลังส่ง"' : 'งานในตารางงานขนส่งของใบนี้จะเป็น "ส่งเสร็จแล้ว"', [
+      { text: "ไม่ใช่", style: "cancel" },
+      {
+        text: reopen ? "ยกเลิกปิดจ๊อบ" : "ปิดจ๊อบ",
+        onPress: async () => {
+          setJobBusy(true);
+          try {
+            const form = new FormData();
+            form.append("do_no", String(do_no));
+            form.append("reopen", reopen ? "1" : "0");
+            const res = await axios.post(`${API_BASE}/api_mobile.php?action=close_delivery_job`, form, { headers: { "Content-Type": "multipart/form-data" } });
+            if (res.data?.status !== "success") throw new Error(res.data?.message || "บันทึกไม่สำเร็จ");
+            if (res.data.job) setJob(res.data.job);
+            Alert.alert(reopen ? "ยกเลิกปิดจ๊อบแล้ว" : "ปิดจ๊อบแล้ว", reopen ? "" : "งานในตารางงานขนส่งส่งเสร็จแล้ว");
+          } catch (err: any) {
+            Alert.alert("ปิดจ๊อบไม่สำเร็จ", err?.message || "บันทึกไม่สำเร็จ");
+          } finally {
+            setJobBusy(false);
+          }
+        },
+      },
+    ]);
   };
 
-  const handleSave = (projectId: string, projectItems: any[]) => {
-    let hasError = false;
-    let errorMessage = "";
-
-    const itemsData = projectItems.map((item) => {
-      const state = itemStates[item.id];
-      const max = parseFloat(item.delivery_qty);
-      let actual = parseFloat(state.actualQty);
-
-      if (isNaN(actual) || actual < 0) {
-        hasError = true;
-        errorMessage = "กรุณาระบุยอดรับจริงให้ถูกต้องทุกรายการ!";
+  const getUser = async (): Promise<{ fullname: string; role: string }> => {
+    try {
+      const AsyncStorage = require("@react-native-async-storage/async-storage").default;
+      const json = (await AsyncStorage.getItem("user")) || (await AsyncStorage.getItem("user_data")) || (await AsyncStorage.getItem("userInfo"));
+      if (json) {
+        const u = JSON.parse(json);
+        return { fullname: u.fullname || u.name || u.username || "", role: u.role || "staff" };
       }
-      if (actual > max) actual = max;
+    } catch (e) {
+      console.log("Error loading user data from AsyncStorage:", e);
+    }
+    return { fullname: "", role: "staff" };
+  };
 
-      const dmg = max - actual;
-
-      if (dmg > 0 && state.returnType === "repair" && state.repairShop.trim() === "") {
-        hasError = true;
-        errorMessage = "มีรายการส่งซ่อมร้านนอก กรุณาระบุชื่อร้านซ่อมด้วยครับ!";
+  // ตรวจก่อนบันทึก (เหมือนเว็บ) → ข้อความผิด หรือ "" = ผ่าน
+  const checkForm = (project: Project, f: FormState): string => {
+    const on = f.ids.filter((id) => f.lines[id].on);
+    if (!on.length) return "ติ๊กรายการที่ส่งรอบนี้อย่างน้อย 1 รายการ";
+    let anyBack = false;
+    const missIds: number[] = [];
+    for (const id of on) {
+      const ln = lineOf(project.rows.find((r) => Number(r.id) === id));
+      const st = f.lines[id];
+      if (ln.missing_acked) continue;
+      const a = parseNum(st.a);
+      const b = parseNum(st.b);
+      if (a == null || Number.isNaN(a)) return "กรอกจำนวนส่งจริงให้ถูกต้อง: " + ln.name;
+      if (b != null && Number.isNaN(b)) return "จำนวนตีกลับไม่ถูกต้อง: " + ln.name;
+      if ((b || 0) > 0) {
+        anyBack = true;
+        if (st.type === "repair" && !st.shop.trim()) return "ใส่ชื่อร้านซ่อม: " + ln.name;
       }
-
-      return {
-        log_id: item.real_log_id,
-        max_qty: max,
-        actual_qty: actual,
-        damaged_qty: dmg,
-        note: state.note,
-        return_type: state.returnType,
-        repair_shop: state.repairShop,
-      };
-    });
-
-    if (hasError) {
-      Alert.alert("ข้อมูลไม่ครบถ้วน", errorMessage);
-      return;
+      if ((missOf(st, ln) || 0) > 0) missIds.push(id);
     }
+    if (anyBack && !f.edit && !f.back.length) return "มีของตีกลับ ถ่ายรูปรวมของตีกลับอย่างน้อย 1 รูป";
+    if (missIds.length && !f.miss.length && !missIds.some((id) => f.lines[id].miss.length)) return "มีของขาด ถ่ายรูปของขาดในรายการที่ขาดอย่างน้อย 1 รูป";
+    const newFiles = [f.proof, f.back, f.miss, f.work, ...missIds.map((id) => f.lines[id].miss)].reduce((n, list) => n + list.filter((u) => !isKept(u)).length, 0);
+    if (newFiles > MAX_NEW_FILES) return `รูปใหม่ส่งได้ครั้งละไม่เกิน ${MAX_NEW_FILES} รูป (ตอนนี้ ${newFiles} รูป) ลบบางรูป แล้วกดแก้ไขเพิ่มรูปทีหลัง`;
+    return "";
+  };
 
-    const currentDmgImages = projectDmgImages[projectId] || [];
-    const currentSuccessImages = projectSuccessImages[projectId] || [];
-    const currentWorkImages = projectWorkImages[projectId] || [];
-    const currentWorkNote = projectWorkNotes[projectId] || "";
-
-    const projectTotalDamaged = projectItems.reduce((sum, item) => sum + getDamagedQty(item.id, parseFloat(item.delivery_qty)), 0);
-
-    if (projectTotalDamaged > 0 && currentDmgImages.length === 0) {
-      Alert.alert("แจ้งเตือน", "มีรายการตีกลับ/ส่งซ่อม กรุณาแนบรูปรวมสินค้าที่มีปัญหาด้วยครับ!");
-      return;
-    }
-
+  const save = (project: Project) => {
+    const f = forms[project.key];
+    if (!f || f.busy) return;
+    const err = checkForm(project, f);
+    if (err) return patchForm(project.key, (x) => ({ ...x, error: err }));
+    const on = f.ids.filter((id) => f.lines[id].on);
+    const left = f.ids.length - on.length;
     Alert.alert(
-      "ยืนยันการบันทึก",
-      "คุณต้องการบันทึกข้อมูลหน้างานนี้ใช่หรือไม่?",
-      [
-        { text: "ยกเลิก", style: "cancel" },
-        {
-          text: "บันทึกเลย",
-          style: "default",
-          onPress: async () => {
-            try {
-              const formData = new FormData();
-              formData.append("items_data", JSON.stringify(itemsData));
-              formData.append("work_note", currentWorkNote);
-              formData.append("custom_time", "");
-
-              // 🌟 แยกรูปเก่า (ที่โหลดมาจาก DB) กับรูปใหม่ (ที่เพิ่งถ่าย/เลือก)
-              const keptSuccess = currentSuccessImages.filter(uri => uri.startsWith('http'));
-              const newSuccess = currentSuccessImages.filter(uri => !uri.startsWith('http'));
-
-              const keptDmg = currentDmgImages.filter(uri => uri.startsWith('http'));
-              const newDmg = currentDmgImages.filter(uri => !uri.startsWith('http'));
-
-              const keptWork = currentWorkImages.filter(uri => uri.startsWith('http'));
-              const newWork = currentWorkImages.filter(uri => !uri.startsWith('http'));
-
-              // ส่ง "รูปเก่าที่ยังไม่ถูกลบ" กลับไปบอก API 
-              formData.append("kept_proof_images", JSON.stringify(keptSuccess));
-              formData.append("kept_damaged_images", JSON.stringify(keptDmg));
-              formData.append("kept_work_images", JSON.stringify(keptWork));
-
-              // 🌟 ดึงข้อมูล User เพื่อส่งไปบอก API ว่าใครเป็นคนบันทึก/แก้ไข
-              let currentFullName = "";
-              let currentRole = "staff";
-
-              try {
-                const AsyncStorage = require('@react-native-async-storage/async-storage').default;
-
-                // 🛑 ดักจับ Key หลายๆ แบบ เผื่อตอน Login ตั้งชื่อตัวแปรไว้ต่างกัน
-                let userJson = await AsyncStorage.getItem("user");
-                if (!userJson) userJson = await AsyncStorage.getItem("user_data");
-                if (!userJson) userJson = await AsyncStorage.getItem("userInfo");
-
-                if (userJson) {
-                  const userObj = JSON.parse(userJson);
-                  currentRole = userObj.role || "staff";
-                  currentFullName = userObj.fullname || userObj.name || userObj.username || "";
-                }
-              } catch (e) {
-                console.log("Error loading user data from AsyncStorage:", e);
-              }
-
-              // 🚨 เช็คด่านสุดท้าย: ถ้าหาชื่อไม่เจอจริงๆ อย่าเพิ่งยิง API ให้แจ้งเตือนให้รู้ตัวก่อน
-              if (!currentFullName || currentFullName.trim() === "") {
-                Alert.alert(
-                  "ไม่พบข้อมูลผู้ใช้",
-                  "แอปไม่สามารถระบุตัวตนของคุณได้ กรุณาล็อกเอาท์แล้วล็อกอินเข้าแอปใหม่อีกครั้งครับ"
-                );
-                return; // หยุดการทำงาน ไม่ยิงไปหา API
-              }
-
-              formData.append("role", currentRole);
-              formData.append("fullname", currentFullName);
-
-              const appendImages = (images: string[], fieldName: string) => {
-                images.forEach((uri, index) => {
-                  const ext = uri.split(".").pop() || "jpg";
-                  formData.append(fieldName, {
-                    uri: uri,
-                    name: `img_${Date.now()}_${index}.${ext}`,
-                    type: `image/${ext === "jpg" ? "jpeg" : ext}`,
-                  } as any);
-                });
-              };
-
-              // 🌟 3. อัปโหลดเฉพาะ "รูปใหม่" ส่งไปเป็นไฟล์จริงๆ
-              appendImages(newSuccess, "proof_image[]");
-              appendImages(newDmg, "damaged_image_group[]");
-              appendImages(newWork, "work_image_group[]");
-
-              // ส่งด้วย axios (XHR) — fetch ของ Expo SDK 57 (expo/fetch) ไม่รองรับไฟล์แบบ { uri, name, type } ใน FormData
-              const response = await axios.post(`${API_BASE}/api_mobile.php?action=update_project_items`, formData, {
-                headers: { Accept: "application/json", "Content-Type": "multipart/form-data" },
-                responseType: "text",
-                transformResponse: (d) => d, // เก็บเป็นข้อความดิบ แล้ว JSON.parse เองแบบเดิม
-                validateStatus: () => true,
-              });
-
-              const textResult = String(response.data ?? "");
-              let result;
-              try {
-                result = JSON.parse(textResult);
-              } catch (parseError) {
-                Alert.alert("เซิร์ฟเวอร์ส่งข้อมูลผิดพลาด", "กรุณาดูข้อความใน Terminal");
-                return;
-              }
-
-              if (result.status === "success") {
-                Alert.alert("สำเร็จ!", "บันทึกข้อมูลหน้างานเรียบร้อยแล้ว", [
-                  {
-                    text: "ตกลง",
-                    onPress: () => {
-                      // ปิดโหมดแก้ไข
-                      setEditingProjects(prev => ({ ...prev, [projectId]: false }));
-
-                      // เคลียร์ค่าที่เลือกไว้เฉพาะโปรเจคนี้ เพื่อเตรียมอัปเดตหน้าจอ
-                      setProjectSuccessImages(prev => ({ ...prev, [projectId]: [] }));
-                      setProjectDmgImages(prev => ({ ...prev, [projectId]: [] }));
-                      setProjectWorkImages(prev => ({ ...prev, [projectId]: [] }));
-                      setProjectWorkNotes(prev => ({ ...prev, [projectId]: "" }));
-
-                      // ดึงข้อมูลใหม่เพื่อรีเฟรชหน้าจอทันที
-                      fetchDeliveryDetail();
-                    }
-                  },
-                ]);
-              } else {
-                Alert.alert("เกิดข้อผิดพลาด", result.message || "บันทึกไม่สำเร็จ");
-              }
-            } catch (error) {
-              Alert.alert("ข้อผิดพลาดทางเครือข่าย", "ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์ได้");
-            }
-          },
-        },
-      ]
+      left > 0 ? `บันทึก ${on.length} รายการที่ติ๊ก` : f.edit ? "บันทึกการแก้ไข?" : "บันทึกส่งของหน้างานนี้?",
+      left > 0 ? `อีก ${left} รายการที่ไม่ติ๊กยังเป็นรอส่ง (คันอื่น/รอบหน้าบันทึกต่อได้)` : "ตรวจจำนวนและรูปครบแล้วกดบันทึก",
+      [{ text: left > 0 ? "กลับไปติ๊ก" : "ยกเลิก", style: "cancel" }, { text: "บันทึก", onPress: () => send(project, f, on) }]
     );
   };
 
-  const formatThaiDate = (dateStr: string, deliveredAtStr?: string) => {
-    if (!dateStr || dateStr === "-" || dateStr.startsWith("0000-00-00")) return "ไม่ระบุ";
+  const send = async (project: Project, f: FormState, on: number[]) => {
+    const user = await getUser();
+    if (!user.fullname.trim()) {
+      Alert.alert("ไม่พบข้อมูลผู้ใช้", "แอปไม่สามารถระบุตัวตนของคุณได้ กรุณาออกจากระบบแล้วเข้าสู่ระบบใหม่");
+      return;
+    }
+    patchForm(project.key, (x) => ({ ...x, busy: true, error: "" }));
+    const lineById = (id: number) => lineOf(project.rows.find((r) => Number(r.id) === id));
+    const missIds = on.filter((id) => (missOf(f.lines[id], lineById(id)) || 0) > 0);
+    const form = new FormData();
+    form.append(
+      "items_data",
+      JSON.stringify(
+        on.map((id) => {
+          const ln = lineById(id);
+          const st = f.lines[id];
+          const b = parseNum(st.b) || 0;
+          return {
+            log_id: id,
+            max_qty: ln.max_qty,
+            actual_qty: parseNum(st.a) || 0,
+            damaged_qty: b, // ตีกลับ (ขาดเซิร์ฟเวอร์คิดเอง)
+            missing_qty: missOf(st, ln) || 0,
+            note: st.note.trim(),
+            return_type: b > 0 ? st.type : "warehouse",
+            repair_shop: b > 0 && st.type === "repair" ? st.shop.trim() : "",
+          };
+        })
+      )
+    );
+    // ทุกรายการที่ฟอร์มเห็น (รวมที่ไม่ติ๊ก) ให้เซิร์ฟเวอร์เช็คว่าใบไม่ถูกแก้/เพิ่มบรรทัดหลังเปิดหน้า
+    form.append("items_seen", JSON.stringify(f.ids.map((id) => ({ log_id: id, max_qty: lineById(id).max_qty }))));
+    form.append("work_note", f.workNote.trim());
+    form.append("custom_time", "");
+    form.append("role", user.role);
+    form.append("fullname", user.fullname);
+    const appendFiles = (uris: string[], field: string) =>
+      uris.filter((u) => !isKept(u)).forEach((uri, i) => {
+        const ext = (uri.split(".").pop() || "jpg").toLowerCase().replace(/\?.*$/, "");
+        form.append(field, { uri, name: `img_${Date.now()}_${i}.${ext}`, type: `image/${ext === "jpg" ? "jpeg" : ext}` } as any);
+      });
+    // ไม่มีของขาดแล้ว (แก้ไข) = ล้างรูปรวมของขาด · กลุ่มอื่นคงรูปเดิมตามที่เห็นในฟอร์ม
+    const groups: [string[], string, string][] = [
+      [f.proof, "kept_proof_images", "proof_image[]"],
+      [f.back, "kept_damaged_images", "damaged_image_group[]"],
+      [missIds.length ? f.miss : [], "kept_missing_group_images", "missing_image_group[]"],
+      [f.work, "kept_work_images", "work_image_group[]"],
+    ];
+    groups.forEach(([list, kept, field]) => {
+      form.append(kept, JSON.stringify(list.filter(isKept)));
+      appendFiles(list, field);
+    });
+    const keptMiss: Record<number, string[]> = {};
+    missIds.forEach((id) => {
+      keptMiss[id] = f.lines[id].miss.filter(isKept);
+      appendFiles(f.lines[id].miss, `missing_item_image_${id}[]`);
+    });
+    form.append("kept_missing_item_images", JSON.stringify(keptMiss));
     try {
-      const datePart = dateStr.split(" ")[0];
-      let timePart = dateStr.split(" ")[1] || "";
-
-      if ((!timePart || timePart === "00:00:00") && deliveredAtStr && !deliveredAtStr.startsWith("0000-00-00")) {
-        const deliveredTime = deliveredAtStr.split(" ")[1];
-        if (deliveredTime) {
-          timePart = deliveredTime;
-        }
+      // axios (XHR) — fetch ของ Expo ไม่รองรับไฟล์แบบ { uri, name, type } ใน FormData
+      const response = await axios.post(`${API_BASE}/api_mobile.php?action=update_project_items`, form, {
+        headers: { Accept: "application/json", "Content-Type": "multipart/form-data" },
+        responseType: "text",
+        transformResponse: (d) => d,
+        validateStatus: () => true,
+      });
+      let result: any = null;
+      try {
+        result = JSON.parse(String(response.data ?? ""));
+      } catch (e) {
+        result = null;
       }
-
-      if (!timePart || timePart === "00:00:00") {
-        const now = new Date();
-        timePart = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
+      if (result && result.status === "success") {
+        closeForm(project.key, false);
+        Alert.alert("บันทึกแล้ว", left(f, on) > 0 ? `ที่ไม่ติ๊ก ${left(f, on)} รายการยังรอส่ง` : "บันทึกส่งของหน้างานเรียบร้อย");
+        fetchDeliveryDetail();
+        return;
       }
+      patchForm(project.key, (x) => ({ ...x, busy: false, error: (result && result.message) || "เซิร์ฟเวอร์ตอบกลับไม่ถูกต้อง ลองใหม่อีกครั้ง" }));
+    } catch (e) {
+      patchForm(project.key, (x) => ({ ...x, busy: false, error: "เน็ตเวิร์คหรือเซิร์ฟเวอร์ขัดข้อง ลองใหม่อีกครั้ง" }));
+    }
+  };
+  const left = (f: FormState, on: number[]) => f.ids.length - on.length;
 
-      const parts = datePart.split("-");
-      if (parts.length === 3) {
-        let year = parseInt(parts[0], 10);
-        if (year > 2500) year -= 543; // แสดงปี ค.ศ. ทั้งแอป (ถ้าข้อมูลมาเป็น พ.ศ. ให้แปลงกลับ)
-        return `${parts[2]}/${parts[1]}/${year} เวลา ${timePart} น.`;
-      }
-    } catch (e) { }
-    return dateStr;
+  // ---------- ส่วนแสดงผล ----------
+  const openViewer = (list: Photo[], index = 0) => {
+    if (list.length) setViewer({ list, index });
   };
 
-  const displayDoNo = typeof do_no === "string" ? (do_no.split("-")[1] || do_no) : do_no;
-
-  // ฟังก์ชันจัดฟอร์แมต Path ของรูป ป้องกันภาพขาวโพลนและเครื่องหมายแปลกปลอม
-  const getImageUri = (filename: string) => {
-    if (!filename) return "";
-
-    // ถ้าเป็น URL เต็มอยู่แล้ว หรือเป็นรูปจากเครื่อง (ถ่ายใหม่)
-    if (filename.startsWith("http") || filename.startsWith("file://") || filename.startsWith("data:")) {
-      return filename;
-    }
-
-    // ล้างอักขระแปลกปลอม (เผื่อมี Quote ["] ติดมาตอนเซฟลง DB)
-    let cleanFilename = filename.replace(/['"]/g, '').trim();
-
-    // ลบ /uploads/ หรือ uploads/ ออกก่อนเพื่อป้องกันการเบิ้ลโฟลเดอร์
-    cleanFilename = cleanFilename.replace(/^\/?(uploads\/)+/, "");
-
-    // ตรวจสอบว่า IMG_BASE_URL มี / ลงท้ายไหม
-    const base = IMG_BASE_URL.endsWith('/') ? IMG_BASE_URL.slice(0, -1) : IMG_BASE_URL;
-
-    // หากฝั่ง Pii Cake / Toey เก็บรูปไว้โฟลเดอร์อื่น ให้แก้คำว่า /uploads/ ตรงนี้ครับ
-    return `${base}/uploads/${cleanFilename}`;
-  };
-
-  const renderClearedImages = (imgField: string | null, title: string, borderColor: string) => {
-    if (!imgField || imgField === "null" || imgField === "" || imgField === "[]") return null;
-
-    let imgArray: string[] = [];
-    try {
-      if (imgField.startsWith("[")) {
-        imgArray = JSON.parse(imgField);
-      } else {
-        imgArray = imgField.split(",").map((s) => s.trim()).filter(Boolean);
-      }
-    } catch {
-      imgArray = [imgField];
-    }
-
-    if (!Array.isArray(imgArray) || imgArray.length === 0) return null;
-
+  const renderForm = (project: Project, f: FormState) => {
+    const lineById = (id: number) => lineOf(project.rows.find((r) => Number(r.id) === id));
+    const on = f.ids.filter((id) => f.lines[id].on);
+    const stat = { full: 0, back: 0, miss: 0 };
+    on.forEach((id) => {
+      const ln = lineById(id);
+      const st = f.lines[id];
+      const a = parseNum(st.a);
+      if (a != null && !Number.isNaN(a) && a >= ln.max_qty) stat.full++;
+      if ((parseNum(st.b) || 0) > 0) stat.back++;
+      if ((missOf(st, ln) || 0) > 0) stat.miss++;
+    });
+    const allOn = on.length === f.ids.length;
+    const key = project.key;
     return (
-      <View style={{ marginTop: 16, width: "100%" }}>
-        <Text style={{ fontSize: 14, fontWeight: "700", color: "#334155", marginBottom: 8 }}>{title}</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12 }}>
-          {imgArray.map((filename: string, idx: number) => {
-            if (!filename) return null;
-            const uri = getImageUri(filename);
+      <View style={s.form}>
+        <View style={s.formHead}>
+          <Text style={s.formTitle}>{f.edit ? "แก้ไขส่งของหน้างาน" : "บันทึกส่งของหน้างาน"}</Text>
+          <TouchableOpacity style={s.formClose} onPress={() => closeForm(key, true)} disabled={f.busy}>
+            <Text style={s.formCloseText}>ปิด</Text>
+          </TouchableOpacity>
+        </View>
+        <View style={s.stats}>
+          {[
+            [f.edit ? String(f.ids.length) : `${on.length}/${f.ids.length}`, f.edit ? "รายการ" : "ติ๊กส่ง", "#0f172a"],
+            [String(stat.full), "ส่งครบ", "#059669"],
+            [String(stat.back), "มีตีกลับ", stat.back ? "#ea580c" : "#94a3b8"],
+            [String(stat.miss), "มีขาด", stat.miss ? "#dc2626" : "#94a3b8"],
+          ].map(([v, l, c]) => (
+            <View key={l} style={s.stat}>
+              <Text style={[s.statNum, { color: c }]}>{v}</Text>
+              <Text style={s.statLabel}>{l}</Text>
+            </View>
+          ))}
+        </View>
+        {!f.edit && (
+          <View style={s.pickBar}>
+            <Text style={s.pickBarText}>ติ๊กรายการที่ส่งรอบนี้ แล้วกรอกส่งจริง · ไม่ติ๊ก = ยังไม่ส่ง</Text>
+            <TouchableOpacity
+              style={s.pickAll}
+              onPress={() => patchForm(key, (x) => ({ ...x, error: "", lines: Object.fromEntries(x.ids.map((id) => [id, { ...x.lines[id], on: !allOn }])) }))}
+            >
+              <Text style={s.pickAllText}>{allOn ? "เอาติ๊กออกทั้งหมด" : "ติ๊กทุกรายการ"}</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+        {on.some((id) => !lineById(id).missing_acked && parseNum(f.lines[id].a) !== lineById(id).max_qty) && (
+          <TouchableOpacity
+            style={s.fillAll}
+            onPress={() => patchForm(key, (x) => ({ ...x, lines: Object.fromEntries(x.ids.map((id) => [id, x.lines[id].on && !lineById(id).missing_acked ? { ...x.lines[id], a: fmt(lineById(id).max_qty), b: "0" } : x.lines[id]])) }))}
+          >
+            <Text style={s.fillAllText}>{f.edit ? "ส่งครบทุกรายการ" : "ส่งครบทุกรายการที่ติ๊ก"}</Text>
+          </TouchableOpacity>
+        )}
 
-            return (
+        {f.ids.map((id) => {
+          const ln = lineById(id);
+          const st = f.lines[id];
+          const miss = missOf(st, ln);
+          const b = parseNum(st.b) || 0;
+          const a = parseNum(st.a);
+          const tone = !st.on ? "#cbd5e1" : miss == null ? "#94a3b8" : miss > 0 ? "#ef4444" : b > 0 ? "#f97316" : "#10b981";
+          const pct = (n: number) => (ln.max_qty > 0 ? Math.max(0, Math.min(100, (n / ln.max_qty) * 100)) : 0);
+          const msg = miss == null ? "กรอกจำนวนส่งจริง" : miss === 0 && b === 0 ? "ส่งครบ" : ["ส่งจริง " + fmt(a || 0), b > 0 ? "ตีกลับ " + fmt(b) : "", miss > 0 ? "ขาด " + fmt(miss) : ""].filter(Boolean).join(" · ") + unitText(ln.unit);
+          const locked = ln.missing_acked;
+          return (
+            <View key={id} style={[s.fItem, !st.on && s.fItemOff, { borderLeftColor: tone }]}>
               <TouchableOpacity
-                key={idx}
-                onPress={() => setSelectedImage(uri)}
-                activeOpacity={0.7}
-                style={{ zIndex: 10 }} // บังคับให้อยู่บนสุดเพื่อไม่ให้โดน View อื่นบังการกด
+                style={s.fTop}
+                activeOpacity={f.edit ? 1 : 0.6}
+                disabled={f.edit}
+                onPress={() => toggleLine(project, key, id, !st.on)}
+                accessibilityRole={f.edit ? undefined : "checkbox"}
+                aria-checked={f.edit ? undefined : st.on}
+                accessibilityLabel={"ส่งรายการนี้ " + ln.name}
               >
-                <Image
-                  source={{ uri }}
-                  style={{ width: 90, height: 90, borderRadius: 8, borderWidth: 2, borderColor, backgroundColor: '#e2e8f0' }}
-                  resizeMode="cover"
-                />
-
-                {/* 💡 DEBUG TIP: หากรูปยังขาวโพลน ให้เอาคอมเมนต์บรรทัดล่างนี้ออก 
-                    เพื่อดูว่า URL ที่แอปพยายามโหลดคืออะไร จะได้ไปแก้พาทที่ฝั่ง API ได้ถูกครับ */}
-                {/* <Text style={{ fontSize: 9, width: 90, color: 'red', marginTop: 4 }} numberOfLines={4}>{uri}</Text> */}
-
+                {!f.edit && (
+                  <View style={[s.tick, st.on && s.tickOn]}>
+                    <Text style={s.tickMark}>{st.on ? "✓" : ""}</Text>
+                  </View>
+                )}
+                <Text style={[s.fName, !st.on && { color: "#64748b", fontWeight: "500" }]}>
+                  {ln.name || "-"}
+                </Text>
+                <View style={s.need}>
+                  <Text style={s.needLabel}>ต้องส่ง </Text>
+                  <Text style={s.needNum}>{fmt(ln.max_qty)}</Text>
+                  {!!unitText(ln.unit) && <Text style={s.needUnit}>{unitText(ln.unit)}</Text>}
+                </View>
               </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+              {st.on && (
+                <View style={{ marginTop: 10 }}>
+                  {locked && <Text style={s.ackNote}>หน้าเช็คของส่งรับทราบของขาดแล้ว{ln.missing_ack_by ? ` (${ln.missing_ack_by})` : ""} · แก้จำนวนไม่ได้ เพิ่มรูปได้</Text>}
+                  <View style={s.qtys}>
+                    <View style={s.qty}>
+                      <Text style={[s.qtyLabel, { color: "#047857" }]}>ส่งจริง</Text>
+                      <Stepper value={st.a} tone="#86efac" disabled={locked} label={"ส่งจริง " + ln.name} onChange={(t) => setQty(key, ln, st, "a", t)} onStep={(d) => stepQty(key, ln, st, "a", d)} />
+                    </View>
+                    <View style={s.qty}>
+                      <Text style={[s.qtyLabel, { color: "#c2410c" }]}>ตีกลับ</Text>
+                      <Stepper value={st.b} tone="#fdba74" disabled={locked} label={"ตีกลับ " + ln.name} onChange={(t) => setQty(key, ln, st, "b", t)} onStep={(d) => stepQty(key, ln, st, "b", d)} />
+                    </View>
+                    <View style={s.qtyMiss}>
+                      <Text style={[s.qtyLabel, { color: "#b91c1c" }]}>ขาด</Text>
+                      <View style={[s.missOut, (miss || 0) > 0 && s.missOutOn]}>
+                        <Text style={[s.missOutText, !(miss || 0) && { color: "#94a3b8" }]} accessibilityLabel={`ขาด ${ln.name} ${miss == null ? "-" : fmt(miss)}`}>
+                          {miss == null ? "–" : fmt(miss)}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+                  <View style={s.meter}>
+                    <View style={{ width: `${pct(a || 0)}%`, backgroundColor: "#10b981" }} />
+                    <View style={{ width: `${pct(b)}%`, backgroundColor: "#f97316" }} />
+                    <View style={{ width: `${pct(miss || 0)}%`, backgroundColor: "#ef4444" }} />
+                  </View>
+                  <View style={s.msgRow}>
+                    <Text style={[s.msg, { color: miss == null ? "#64748b" : (miss || 0) > 0 ? "#b91c1c" : b > 0 ? "#c2410c" : "#047857" }]}>{msg}</Text>
+                    {!locked && !(miss === 0 && b === 0) && (
+                      <TouchableOpacity style={s.fill} onPress={() => patchLine(key, id, { a: fmt(ln.max_qty), b: "0" })}>
+                        <Text style={s.fillText}>ส่งครบ {fmt(ln.max_qty) + unitText(ln.unit)}</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                  {b > 0 && (
+                    <View style={s.backBox}>
+                      <Text style={s.backTitle}>ของตีกลับ</Text>
+                      <View style={s.seg}>
+                        {(
+                          [
+                            ["warehouse", "กลับคลัง"],
+                            ["repair", "ส่งซ่อมร้านนอก"],
+                          ] as [ReturnType_, string][]
+                        ).map(([t, label]) => (
+                          <TouchableOpacity key={t} style={[s.segBtn, st.type === t && s.segOn]} onPress={() => patchLine(key, id, { type: t })} disabled={locked} accessibilityRole="radio" aria-checked={st.type === t}>
+                            <Text style={[s.segText, st.type === t && s.segTextOn]}>{label}</Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                      {st.type === "repair" && (
+                        <TextInput style={s.input} placeholder="ชื่อร้านซ่อม" placeholderTextColor="#94a3b8" value={st.shop} onChangeText={(t) => patchLine(key, id, { shop: t })} editable={!locked} />
+                      )}
+                    </View>
+                  )}
+                  {(miss || 0) > 0 && (
+                    <Picker
+                      onOpen={openViewer}
+                      inset
+                      title="รูปของขาดรายการนี้"
+                      tone="#fca5a5"
+                      list={st.miss}
+                      onAdd={() => pickImage((uris) => patchLine(key, id, { miss: [...f.lines[id].miss, ...uris] }))}
+                      onRemove={(i) => patchLine(key, id, { miss: st.miss.filter((_, x) => x !== i) })}
+                    />
+                  )}
+                  <TextInput style={[s.input, { marginTop: 8 }]} placeholder="หมายเหตุ / สาเหตุ (ถ้ามี)" placeholderTextColor="#94a3b8" value={st.note} onChangeText={(t) => patchLine(key, id, { note: t })} editable={!locked} />
+                </View>
+              )}
+            </View>
+          );
+        })}
+
+        <Text style={s.secTitle}>รูปถ่าย</Text>
+        <Picker onOpen={openViewer} title="รูปรวมส่งของสำเร็จ" hint="ถ่ายของที่ส่งถึงหน้างาน" tone="#a7f3d0" list={f.proof} onAdd={() => pickImage((u) => patchForm(key, (x) => ({ ...x, proof: [...x.proof, ...u] })))} onRemove={(i) => patchForm(key, (x) => ({ ...x, proof: x.proof.filter((_, j) => j !== i) }))} />
+        {stat.back > 0 && (
+          <Picker onOpen={openViewer} title={"รูปรวมของตีกลับ" + (f.edit ? "" : " (ต้องมี)")} hint="ถ่ายของที่เอากลับ (เสียหาย/ไม่รับ)" tone="#fdba74" list={f.back} onAdd={() => pickImage((u) => patchForm(key, (x) => ({ ...x, back: [...x.back, ...u] })))} onRemove={(i) => patchForm(key, (x) => ({ ...x, back: x.back.filter((_, j) => j !== i) }))} />
+        )}
+        {/* รูปรวมของขาด: เอาออก (ผู้ใช้สั่ง 20 พ.ย. 69 ตามเว็บ) · ถ่ายรูปของขาดในรายการที่ขาดแทน · รูปรวมเดิมไม่ลบ (ส่ง kept กลับตอนบันทึก) */}
+        <Text style={s.secTitle}>งานเพิ่มเติมที่ทำ (ถ้ามี)</Text>
+        <TextInput style={[s.input, s.workNote]} multiline placeholder="เช่น เก็บเงินมัดจำมาแล้ว, ติดตั้งบัวเพิ่ม 2 จุด" placeholderTextColor="#94a3b8" value={f.workNote} onChangeText={(t) => patchForm(key, (x) => ({ ...x, workNote: t }))} />
+        <Picker onOpen={openViewer} title="รูปงานเพิ่มเติม" tone="#bfdbfe" list={f.work} onAdd={() => pickImage((u) => patchForm(key, (x) => ({ ...x, work: [...x.work, ...u] })))} onRemove={(i) => patchForm(key, (x) => ({ ...x, work: x.work.filter((_, j) => j !== i) }))} />
+
+        {!!f.error && (
+          <Text style={s.formError} accessibilityRole="alert">
+            {f.error}
+          </Text>
+        )}
+        <View style={s.formBtns}>
+          <TouchableOpacity style={[s.btn, s.btnGhost]} onPress={() => closeForm(key, true)} disabled={f.busy}>
+            <Text style={s.btnGhostText}>ยกเลิก</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[s.btn, s.btnPrimary, f.busy && { opacity: 0.6 }]} onPress={() => save(project)} disabled={f.busy}>
+            <Text style={s.btnPrimaryText}>{f.busy ? "กำลังบันทึก..." : f.edit ? "บันทึกการแก้ไข" : "บันทึกส่งของ"}</Text>
+          </TouchableOpacity>
+        </View>
       </View>
     );
   };
 
-  const groupedProjects = items.reduce((acc, item) => {
-    const key = item.project_id || item.project_name || "ไม่ระบุโครงการ";
-    if (!acc[key]) {
-      acc[key] = {
-        project_id: item.project_id,
-        project_name: item.project_name,
-        customer_name: item.customer_name,
-        contact_person: item.contact_person,
-        delivery_date: item.delivery_date,
-        delivered_at: item.delivered_at,
-        p_phone: item.p_phone,
-        contact_phone: item.contact_phone,
-        phone_number: item.phone_number,
-        p_address: item.p_address,
-        items: []
-      };
-    }
-    acc[key].items.push(item);
-    return acc;
-  }, {} as Record<string, any>);
-
-  const projects = Object.values(groupedProjects);
-
-  return (
-    <View style={{ flex: 1 }}>
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-      >
-        <View style={styles.container}>
-          <ScrollView
-            contentContainerStyle={{ paddingBottom: 110 }}
-            refreshControl={
-              <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={["#2563eb"]} />
+  const renderItems = (project: Project) => {
+    const shownPack = new Set<number>(); // รายการเดียวกันหลายบรรทัดในใบ แสดงรูปจัดของที่บรรทัดแรก
+    const tally: Record<string, number> = {};
+    project.rows.forEach((r) => (tally[stateOf(r.delivery_status)[0]] = (tally[stateOf(r.delivery_status)[0]] || 0) + 1));
+    return (
+      <View>
+        <View style={s.listHead}>
+          <Text style={s.listTitle}>
+            รายการในใบ <Text style={s.muted}>{project.rows.length} รายการ</Text>
+          </Text>
+          <Text style={s.tally}>
+            {(["done", "issue", "repair", "pending", "other"] as const)
+              .filter((k) => tally[k])
+              .map((k) => ({ done: "ส่งครบ", issue: "ส่งไม่ครบ", repair: "ส่งซ่อม", pending: "รอส่ง", other: "อื่น ๆ" })[k] + " " + tally[k])
+              .join(" · ")}
+          </Text>
+        </View>
+        <View style={s.items}>
+          {project.rows.map((row, idx) => {
+            const ln = lineOf(row);
+            const [stKey, stName] = stateOf(row.delivery_status);
+            const col = ST_COLOR[stKey];
+            const pid = Number(row.project_item_id);
+            let pack: Photo[] = [];
+            let xsubs: ExtraSub[] = [];
+            if (row.is_check_sub) pack = extraPhotos(extras.sub_photos[String(row.check_sub_id)], "จัดของรอบ " + extras.round + " · " + ln.name);
+            else if (!ln.is_sub && !shownPack.has(pid)) {
+              shownPack.add(pid);
+              pack = extraPhotos(extras.photos[String(pid)], "จัดของรอบ " + extras.round + " · " + ln.name);
+              xsubs = extras.subs[String(pid)] || [];
             }
-          >
-            {/* Header Gradient */}
-            <LinearGradient
-              colors={["#0047AB", "#1e88e5"]}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={styles.headerGradient}
-            >
-              <View style={{ marginBottom: 15, width: "100%", alignItems: "flex-start" }}>
-                <TouchableOpacity
-                  onPress={() => router.push("/DriverTasks")}
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    backgroundColor: "rgba(255, 255, 255, 0.25)",
-                    paddingVertical: 8,
-                    paddingHorizontal: 16,
-                    borderRadius: 30,
-                    borderWidth: 1,
-                    borderColor: "rgba(255, 255, 255, 0.4)",
-                    shadowColor: "#000",
-                    shadowOffset: { width: 0, height: 2 },
-                    shadowOpacity: 0.1,
-                    shadowRadius: 4,
-                  }}
-                  activeOpacity={0.8}
-                >
-                  <ChevronLeft size={20} color="#ffffff" style={{ marginLeft: -4, marginRight: 6 }} />
-                  <Text style={{ color: "#ffffff", fontSize: 15, fontWeight: "bold" }}>ย้อนกลับไปหน้าใบงาน</Text>
-                </TouchableOpacity>
-              </View>
-
-              <Text style={[styles.headerTitle, { marginBottom: 8 }]}>รายละเอียดการจัดส่ง</Text>
-              <View style={styles.doNoBadge}>
-                <Text style={styles.doNoText}>ใบงาน: {displayDoNo}</Text>
-              </View>
-            </LinearGradient>
-
-            {projects.map((project: any, pIndex: number) => {
-              // 🟢 1. จัดการแยกรวมเบอร์โทรทั้งหมด (แก้ไข: หั่นเบอร์ก่อน แล้วค่อยต่อด้วยชื่อ)
-              const phoneList: { label: string, name: string, phone: string }[] = [];
-              const addPhones = (label: string, nameStr: string | null | undefined, phoneStr: string | null | undefined) => {
-                if (!phoneStr || phoneStr === "-" || phoneStr === "ไม่ระบุ") return;
-
-                // แยกเบอร์ด้วย , / หรือ |
-                const parts = String(phoneStr).split(/[,/|]/).map(p => p.trim()).filter(p => p.length >= 8);
-                parts.forEach(p => {
-                  phoneList.push({
-                    label: label,
-                    name: nameStr && nameStr !== "-" && nameStr !== "ไม่ระบุ" ? nameStr : "",
-                    phone: p
-                  });
-                });
-              };
-
-              addPhones("ผู้ติดต่อ", project.contact_person, project.contact_phone);
-              addPhones("เบอร์หน้างาน", null, project.p_phone);
-              addPhones("เบอร์ลูกค้า", project.customer_name, project.phone_number);
-
-              // กรองเบอร์ที่ซ้ำกันออก (เช็คจากตัวเลขเท่านั้น)
-              const uniquePhones: { label: string, name: string, phone: string }[] = [];
-              const seenPhones = new Set();
-              phoneList.forEach(item => {
-                const numOnly = item.phone.replace(/[^0-9]/g, "");
-                if (numOnly.length >= 8 && !seenPhones.has(numOnly)) {
-                  seenPhones.add(numOnly);
-                  uniquePhones.push(item);
-                }
-              });
-
-              // 🟢 2. ตัวแปรรายหน้างาน
-              const projectId = project.project_id || project.project_name || "ไม่ระบุโครงการ";
-              const isProjectCleared = project.items.some((item: any) => item.delivery_status && item.delivery_status !== "กำลังจัดส่ง");
-              const pSuccessImgs = projectSuccessImages[projectId] || [];
-              const pDmgImgs = projectDmgImages[projectId] || [];
-              const pWorkImgs = projectWorkImages[projectId] || [];
-              const pWorkNote = projectWorkNotes[projectId] || "";
-              const pTotalDmg = project.items.reduce((sum: number, item: any) => sum + getDamagedQty(item.id, parseFloat(item.delivery_qty)), 0);
-
-              return (
-                <View key={pIndex} style={[styles.projectCard, pIndex === 0 && styles.projectCardFirst]}>
-                  {/* ข้อมูลหน้างาน */}
-                  <View style={styles.projectInfoSection}>
-                    <View style={styles.infoRow}>
-                      <View style={[styles.iconWrap, { backgroundColor: "#eff6ff" }]}>
-                        <Building size={18} color="#2563eb" />
-                      </View>
-                      <Text style={styles.infoTextBold}>
-                        {project.project_name || "กำลังโหลด..."}
-                      </Text>
-                    </View>
-
-                    <View style={styles.divider} />
-
-                    <View style={styles.infoRow}>
-                      <View style={[styles.iconWrap, { backgroundColor: "#f0fdf4" }]}>
-                        <User size={18} color="#16a34a" />
-                      </View>
-                      <Text style={styles.infoText}>
-                        {project.customer_name || "ไม่ระบุลูกค้า"}
-                      </Text>
-                    </View>
-
-                    <View style={styles.divider} />
-
-                    {project.delivery_date && project.delivery_date !== "-" && (
-                      <View style={styles.infoRow}>
-                        <View style={[styles.iconWrap, { backgroundColor: "#f3e8ff" }]}>
-                          <Calendar size={18} color="#9333ea" />
-                        </View>
-                        <Text style={styles.infoTextBold}>
-                          วันที่จัดส่ง: {formatThaiDate(project.delivery_date, project.delivered_at)}
-                        </Text>
+            const missPhotos: Photo[] = ln.missing_qty > 0 ? splitList(ln.missing_image).map((x) => ({ src: toUri(x), cap: "ของขาด · " + ln.name })) : [];
+            const chips = stKey !== "pending" && stKey !== "done";
+            return (
+              <View key={row.id} style={[s.item, idx > 0 && s.itemSep]}>
+                <View style={[s.itemBar, { backgroundColor: col.bar }]} />
+                <View style={s.itemRow}>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={s.itemName}>
+                      {ln.name || "-"}
+                    </Text>
+                    {!ln.is_sub && !!row.model_name && <Text style={s.model}>รุ่น {row.model_name}</Text>}
+                    {(pack.length > 0 || missPhotos.length > 0) && (
+                      <View style={s.picRow}>
+                        <PicButton onOpen={openViewer} label="รูปจัดของ" list={pack} />
+                        <PicButton onOpen={openViewer} label="รูปของขาด" list={missPhotos} />
                       </View>
                     )}
-
-                    {/* 🟢 3. ส่วนช่องทางติดต่อที่แยกเบอร์ชัดเจนเป็นปุ่มใหญ่ๆ เรียงลงมา */}
-                    {uniquePhones.length > 0 && (
-                      <View style={{ marginTop: 12, backgroundColor: "#f8fafc", padding: 12, borderRadius: 12, borderWidth: 1, borderColor: "#e2e8f0" }}>
-                        <Text style={{ fontSize: 13, fontWeight: "800", color: "#64748b", marginBottom: 10 }}>
-                          📞 โทรติดต่อ (แตะเพื่อโทร):
-                        </Text>
-                        <View style={{ gap: 8 }}>
-                          {uniquePhones.map((contact, idx) => {
-                            const cleanPhone = contact.phone.replace(/[^0-9]/g, "");
-                            return (
-                              <TouchableOpacity
-                                key={idx}
-                                style={{
-                                  flexDirection: "row",
-                                  alignItems: "center",
-                                  backgroundColor: "#ffffff",
-                                  paddingVertical: 10,
-                                  paddingHorizontal: 12,
-                                  borderRadius: 10,
-                                  borderWidth: 1,
-                                  borderColor: "#cbd5e1",
-                                  elevation: 1,
-                                  shadowColor: "#000",
-                                  shadowOffset: { width: 0, height: 1 },
-                                  shadowOpacity: 0.05,
-                                  shadowRadius: 2,
-                                }}
-                                onPress={() => Linking.openURL(`tel:${cleanPhone}`)}
-                              >
-                                <View style={{ backgroundColor: "#2563eb", padding: 8, borderRadius: 8, marginRight: 10 }}>
-                                  <Phone size={16} color="#ffffff" />
-                                </View>
-                                <View style={{ flex: 1 }}>
-                                  <Text style={{ fontSize: 12, fontWeight: "700", color: "#64748b", marginBottom: 2 }}>
-                                    {contact.label} {contact.name ? `(${contact.name})` : ""}
-                                  </Text>
-                                  <Text style={{ fontSize: 15, fontWeight: "800", color: "#1e3a8a" }}>
-                                    {contact.phone}
-                                  </Text>
-                                </View>
-                                <View style={{ backgroundColor: "#dbeafe", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 20 }}>
-                                  <Text style={{ fontSize: 12, fontWeight: "700", color: "#2563eb" }}>โทรออก</Text>
-                                </View>
-                              </TouchableOpacity>
-                            );
-                          })}
-                        </View>
-                      </View>
-                    )}
-
-                    {/* ที่อยู่หน้างาน */}
-                    <View style={[styles.infoRow, { alignItems: "flex-start", marginTop: 12 }]}>
-                      <View style={[styles.iconWrap, { backgroundColor: "#fef2f2" }]}>
-                        <MapPin size={18} color="#dc2626" />
-                      </View>
-                      <Text style={[styles.infoText, { flex: 1, lineHeight: 22 }]} numberOfLines={3}>
-                        {project.p_address || "ไม่ระบุที่อยู่"}
-                      </Text>
+                  </View>
+                  <View style={{ alignItems: "flex-end", gap: 4 }}>
+                    <Text style={s.itemQty}>
+                      {fmt(ln.max_qty)}
+                      <Text style={s.itemUnit}>{unitText(ln.unit)}</Text>
+                    </Text>
+                    <View style={[s.badge, { backgroundColor: col.bg }]}>
+                      <Text style={[s.badgeText, { color: col.ink }]}>{stName}</Text>
                     </View>
                   </View>
-
-                  {/* รายการสินค้าในหน้างาน */}
-                  {isProjectCleared && !editingProjects[projectId] ? (
-                    <View style={[styles.projectItemsSection, { backgroundColor: "#ecfdf5", alignItems: "center", paddingVertical: 32 }]}>
-                      <CheckCircle size={48} color="#10b981" style={{ marginBottom: 12 }} />
-                      <Text style={{ fontSize: 20, fontWeight: "800", color: "#065f46", marginBottom: 12 }}>ส่งหน้างานเรียบร้อยแล้ว</Text>
-
-                      <View style={{ backgroundColor: "white", padding: 16, borderRadius: 12, width: "100%", shadowColor: "#000", shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.05, shadowRadius: 4, elevation: 2 }}>
-                        <Text style={{ fontSize: 16, fontWeight: "700", color: "#1e293b", marginBottom: 8, textAlign: "center" }}>สรุปรายการสินค้า</Text>
-                        <View style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: 4 }}>
-                          <Text style={{ fontSize: 15, color: "#475569" }}>ส่งสำเร็จ:</Text>
-                          <Text style={{ fontSize: 16, fontWeight: "800", color: "#059669" }}>
-                            {project.items.reduce((sum: number, item: any) => sum + (parseFloat(item.actual_qty) || 0), 0)} รายการ
-                          </Text>
-                        </View>
-                        {project.items.reduce((sum: number, item: any) => sum + (parseFloat(item.damaged_qty) || 0), 0) > 0 && (
-                          <View style={{ flexDirection: "row", justifyContent: "space-between", marginTop: 4, paddingTop: 8, borderTopWidth: 1, borderTopColor: "#f1f5f9" }}>
-                            <Text style={{ fontSize: 15, color: "#475569" }}>ตีกลับ/มีปัญหา:</Text>
-                            <Text style={{ fontSize: 16, fontWeight: "800", color: "#dc2626" }}>
-                              {project.items.reduce((sum: number, item: any) => sum + (parseFloat(item.damaged_qty) || 0), 0)} รายการ
-                            </Text>
-                          </View>
-                        )}
-
-                        {/* Notes Section */}
-                        {(project.items.some((it: any) => it.note || it.repair_shop || itemStates[it.id]?.editedBy) || project.items[0]?.work_note) && (
-                          <View style={{ marginTop: 16, paddingTop: 16, borderTopWidth: 1, borderTopColor: "#f1f5f9" }}>
-                            <Text style={{ fontSize: 15, fontWeight: "700", color: "#1e293b", marginBottom: 8 }}>หมายเหตุ & ข้อมูลเพิ่มเติม</Text>
-                            {project.items.map((it: any, idx: number) => {
-                              // 🌟 ดึงชื่อคนแก้ไขมาจาก State ที่เราสกัดไว้
-                              const editedBy = itemStates[it.id]?.editedBy;
-
-                              // เช็คว่าถ้าไม่มีอะไรเลยให้ข้าม แต่ถ้ามีชื่อคนแก้ให้แสดงด้วย
-                              if (!it.note && !it.repair_shop && !editedBy) return null;
-
-                              return (
-                                <View key={idx} style={{ marginBottom: 6 }}>
-                                  <Text style={{ fontSize: 14, fontWeight: "700", color: "#475569" }}>- {it.main_item_name}:</Text>
-                                  {it.note ? <Text style={{ fontSize: 14, color: "#64748b", marginLeft: 12 }}>หมายเหตุ: {it.note}</Text> : null}
-                                  {it.repair_shop ? <Text style={{ fontSize: 14, color: "#8b5cf6", marginLeft: 12 }}>ส่งซ่อมร้าน: {it.repair_shop}</Text> : null}
-
-                                  {/* 🌟 แสดงป้ายกำกับว่าใครเป็นคนเข้ามาแก้ไข */}
-                                  {editedBy ? (
-                                    <Text style={{ fontSize: 12, fontWeight: "700", color: "#8b5cf6", marginLeft: 12, marginTop: 4 }}>
-                                      <Wrench size={12} color="#8b5cf6" /> แก้ไขล่าสุดโดย: {editedBy}
-                                    </Text>
-                                  ) : null}
-                                </View>
-                              );
-                            })}
-                            {project.items[0]?.work_note ? (
-                              <View style={{ marginTop: 8 }}>
-                                <Text style={{ fontSize: 14, fontWeight: "700", color: "#1e40af" }}>งานเพิ่มเติม:</Text>
-                                <Text style={{ fontSize: 14, color: "#64748b", marginLeft: 12 }}>{project.items[0].work_note}</Text>
-                              </View>
-                            ) : null}
-                          </View>
-                        )}
-
-                        {/* Images Section */}
-                        {renderClearedImages(project.items[0]?.proof_image, "✅ รูปรวมสำเร็จ", "#a7f3d0")}
-                        {renderClearedImages(project.items[0]?.damaged_image, "⚠️ รูปรวมปัญหา", "#fca5a5")}
-                        {renderClearedImages(project.items[0]?.work_image, "📸 รูปงานเพิ่มเติม", "#93c5fd")}
-                      </View>
-
-                      {/* 🌟 ปุ่มกดเข้าโหมดแก้ไข */}
-                      <TouchableOpacity
-                        style={{ marginTop: 16, backgroundColor: '#fffbeb', padding: 14, borderRadius: 12, borderWidth: 1, borderColor: '#fde68a', alignItems: 'center', flexDirection: 'row', justifyContent: 'center', gap: 8, width: '100%' }}
-                        onPress={() => setEditingProjects(prev => ({ ...prev, [projectId]: true }))}
-                      >
-                        <Wrench size={20} color="#d97706" />
-                        <Text style={{ color: '#d97706', fontWeight: '700', fontSize: 16 }}>แก้ไขข้อมูลการจัดส่ง</Text>
-                      </TouchableOpacity>
-
-                    </View>
-                  ) : (
-                    <View style={styles.projectItemsSection}>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-                        <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>
-                          <Package size={20} color="#0f172a" /> รายการสินค้าในหน้างานนี้
-                        </Text>
-
-                        {/* 🌟 ปุ่มยกเลิกการแก้ไข (โชว์เฉพาะตอนเปิดแก้) */}
-                        {isProjectCleared && (
-                          <TouchableOpacity onPress={() => setEditingProjects(prev => ({ ...prev, [projectId]: false }))}>
-                            <Text style={{ color: '#ef4444', fontWeight: '700', fontSize: 14, textDecorationLine: 'underline' }}>ยกเลิกแก้ไข</Text>
-                          </TouchableOpacity>
-                        )}
-                      </View>
-
-                      {project.items.map((item: any, index: number) => {
-                        const isSub = !!item.sub_item_id;
-                        const state = itemStates[item.id];
-                        if (!state) return null;
-
-                        const maxQty = parseFloat(item.delivery_qty);
-                        const dmgQty = getDamagedQty(item.id, maxQty);
-
-                        return (
-                          <View
-                            key={item.id}
-                            style={[
-                              styles.itemCard,
-                              isSub && styles.subItemCard,
-                            ]}
-                          >
-                            {isSub && <View style={styles.subItemLine} />}
-
-                            <View style={styles.itemHeader}>
-                              <View style={{ flex: 1 }}>
-                                <Text style={[styles.itemName, isSub && styles.subItemName]}>
-                                  {isSub ? item.sub_item_name : item.main_item_name}
-                                </Text>
-                                {!isSub && item.model_name && (
-                                  <Text style={styles.itemModel}>รุ่น: {item.model_name}</Text>
-                                )}
-                              </View>
-                              <View style={styles.qtyBadge}>
-                                <Text style={styles.qtyBadgeText}>
-                                  ต้องส่ง: {maxQty} {isSub ? "" : item.unit}
-                                </Text>
-                              </View>
-                            </View>
-
-                            <View style={styles.inputGroup}>
-                              <View style={styles.inputWrapper}>
-                                <Text style={styles.labelSuccess}>✅ ส่งจริง</Text>
-                                <TextInput
-                                  style={[styles.input, styles.inputSuccess]}
-                                  keyboardType="numeric"
-                                  value={state.actualQty}
-                                  onChangeText={(val) => {
-                                    let cleaned = val;
-                                    if (Number.isInteger(maxQty)) {
-                                      cleaned = val.replace(/[^0-9]/g, "");
-                                    } else {
-                                      cleaned = val.replace(/[^0-9.]/g, "");
-                                      const parts = cleaned.split(".");
-                                      if (parts.length > 2) cleaned = parts[0] + "." + parts.slice(1).join("");
-                                    }
-
-                                    setItemStates(prev => {
-                                      const newState = { ...prev[item.id], actualQty: cleaned };
-                                      if (cleaned === "") {
-                                        newState.damagedQty = "";
-                                      } else {
-                                        const act = parseFloat(cleaned) || 0;
-                                        newState.damagedQty = act <= maxQty ? (maxQty - act).toString() : "0";
-                                      }
-                                      return { ...prev, [item.id]: newState };
-                                    });
-                                  }}
-                                />
-                              </View>
-                              <View style={styles.inputWrapper}>
-                                <Text style={styles.labelDanger}>⚠️ ตีกลับ</Text>
-                                <TextInput
-                                  style={[styles.input, styles.inputDanger]}
-                                  keyboardType="numeric"
-                                  value={state.damagedQty !== undefined ? state.damagedQty : dmgQty.toString()}
-                                  onChangeText={(val) => {
-                                    let cleaned = val;
-                                    if (Number.isInteger(maxQty)) {
-                                      cleaned = val.replace(/[^0-9]/g, "");
-                                    } else {
-                                      cleaned = val.replace(/[^0-9.]/g, "");
-                                      const parts = cleaned.split(".");
-                                      if (parts.length > 2) cleaned = parts[0] + "." + parts.slice(1).join("");
-                                    }
-
-                                    setItemStates(prev => {
-                                      const newState = { ...prev[item.id], damagedQty: cleaned };
-                                      if (cleaned === "") {
-                                        newState.actualQty = "";
-                                      } else {
-                                        const dmg = parseFloat(cleaned) || 0;
-                                        newState.actualQty = dmg <= maxQty ? (maxQty - dmg).toString() : "0";
-                                      }
-                                      return { ...prev, [item.id]: newState };
-                                    });
-                                  }}
-                                />
-                              </View>
-                            </View>
-
-                            {dmgQty > 0 && (
-                              <View style={styles.returnOptionBox}>
-                                <Text style={styles.returnOptionTitle}>วิธีจัดการของที่ไม่ได้ส่ง:</Text>
-                                <View style={styles.radioGroup}>
-                                  <TouchableOpacity
-                                    style={[styles.radioCard, state.returnType === "warehouse" && styles.radioCardActiveW]}
-                                    onPress={() => handleItemChange(item.id, "returnType", "warehouse")}
-                                  >
-                                    <Text style={[styles.radioText, state.returnType === "warehouse" ? { color: "#ea580c" } : { color: "#64748b" }]}>
-                                      🔙 ตีกลับคลัง
-                                    </Text>
-                                  </TouchableOpacity>
-
-                                  <TouchableOpacity
-                                    style={[styles.radioCard, state.returnType === "repair" && styles.radioCardActiveR]}
-                                    onPress={() => handleItemChange(item.id, "returnType", "repair")}
-                                  >
-                                    <Text style={[styles.radioText, state.returnType === "repair" ? { color: "#8b5cf6" } : { color: "#64748b" }]}>
-                                      🛠️ ซ่อมร้านนอก
-                                    </Text>
-                                  </TouchableOpacity>
-                                </View>
-
-                                {state.returnType === "repair" && (
-                                  <TextInput
-                                    style={styles.repairInput}
-                                    placeholder="ระบุชื่อร้านซ่อม..."
-                                    placeholderTextColor="#a78bfa"
-                                    value={state.repairShop}
-                                    onChangeText={(val) => handleItemChange(item.id, "repairShop", val)}
-                                  />
-                                )}
-                              </View>
-                            )}
-
-                            <TextInput
-                              style={styles.noteInput}
-                              placeholder="หมายเหตุ / สาเหตุ (ถ้ามี)..."
-                              placeholderTextColor="#94a3b8"
-                              value={state.note}
-                              onChangeText={(val) => handleItemChange(item.id, "note", val)}
-                            />
-                          </View>
-                        );
-                      })}
-
-                      {/* Upload Sections per project */}
-                      <View style={[styles.sectionContainer, { marginHorizontal: 0, marginTop: 16 }]}>
-                        <Text style={styles.sectionTitle}>
-                          <Camera size={20} color="#0f172a" /> หลักฐานการส่งงาน (หน้างานนี้)
-                        </Text>
-
-                        <View style={styles.uploadSection}>
-                          <Text style={styles.uploadTitle}>✅ ถ่ายรูปรวมสำเร็จ:</Text>
-                          <TouchableOpacity style={styles.uploadBtnPrimary} onPress={() => pickImage("success", projectId)} activeOpacity={0.8}>
-                            <View style={styles.uploadIconWrapPrimary}>
-                              <Camera size={24} color="#4338ca" />
-                            </View>
-                            <View style={{ flex: 1 }}>
-                              <Text style={styles.uploadTitlePrimary}>
-                                {pSuccessImgs.length > 0 ? "เพิ่มรูปภาพสำเร็จ" : "แนบรูปรวมส่งหน้างาน"}
-                              </Text>
-                              <Text style={styles.uploadSubtitle}>
-                                {pSuccessImgs.length > 0 ? `แนบไว้แล้ว ${pSuccessImgs.length} รูป` : "แตะเพื่อเปิดกล้องหรือคลังรูปภาพ"}
-                              </Text>
-                            </View>
-                            <View style={styles.uploadPlusWrap}>
-                              <Text style={styles.uploadPlusText}>+</Text>
-                            </View>
-                          </TouchableOpacity>
-                          <View style={styles.imagePreviewRow}>
-                            {pSuccessImgs.map((uri: string, idx: number) => (
-                              <View key={idx} style={styles.previewWrap}>
-                                <TouchableOpacity onPress={() => setSelectedImage(uri)} activeOpacity={0.8}>
-                                  <Image source={{ uri }} style={[styles.previewImg, { borderColor: "#a7f3d0" }]} />
-                                </TouchableOpacity>
-                                <TouchableOpacity style={styles.removeImgBtn} onPress={() => removeImage("success", idx, projectId)}>
-                                  <XCircle size={18} color="white" />
-                                </TouchableOpacity>
-                              </View>
-                            ))}
-                          </View>
-                        </View>
-
-                        {pTotalDmg > 0 && (
-                          <View style={[styles.uploadSection, { marginTop: 16 }]}>
-                            <Text style={[styles.uploadTitle, { color: "#ef4444" }]}>⚠️ ถ่ายรูปรวมปัญหา (บังคับ):</Text>
-                            <TouchableOpacity style={styles.uploadBtnDanger} onPress={() => pickImage("dmg", projectId)} activeOpacity={0.8}>
-                              <View style={styles.uploadIconWrapDanger}>
-                                <AlertCircle size={24} color="#dc2626" />
-                              </View>
-                              <View style={{ flex: 1 }}>
-                                <Text style={styles.uploadTitleDanger}>
-                                  {pDmgImgs.length > 0 ? "เพิ่มรูปของเสีย" : "แนบรูปปัญหา/ของเสีย"}
-                                </Text>
-                                <Text style={styles.uploadSubtitle}>
-                                  {pDmgImgs.length > 0 ? `แนบไว้แล้ว ${pDmgImgs.length} รูป` : "แตะเพื่อเปิดกล้องหรือคลังรูปภาพ"}
-                                </Text>
-                              </View>
-                              <View style={styles.uploadPlusWrap}>
-                                <Text style={styles.uploadPlusText}>+</Text>
-                              </View>
-                            </TouchableOpacity>
-                            <View style={styles.imagePreviewRow}>
-                              {pDmgImgs.map((uri: string, idx: number) => (
-                                <View key={idx} style={styles.previewWrap}>
-                                  <TouchableOpacity onPress={() => setSelectedImage(uri)} activeOpacity={0.8}>
-                                    <Image source={{ uri }} style={[styles.previewImg, { borderColor: "#fca5a5" }]} />
-                                  </TouchableOpacity>
-                                  <TouchableOpacity style={styles.removeImgBtn} onPress={() => removeImage("dmg", idx, projectId)}>
-                                    <XCircle size={18} color="white" />
-                                  </TouchableOpacity>
-                                </View>
-                              ))}
-                            </View>
-                          </View>
-                        )}
-                      </View>
-
-                      <View style={[styles.sectionContainer, { marginHorizontal: 0, marginTop: 16 }]}>
-                        <Text style={styles.sectionTitle}>
-                          <Wrench size={20} color="#0f172a" /> งานเพิ่มเติม (ถ้ามี)
-                        </Text>
-                        <View style={styles.workExtraBox}>
-                          <TextInput
-                            style={styles.workNoteInput}
-                            multiline
-                            numberOfLines={3}
-                            placeholder="ระบุสิ่งที่ทำเพิ่ม เช่น เก็บเงินมัดจำมาแล้ว, ติดตั้งบัวเพิ่ม..."
-                            placeholderTextColor="#94a3b8"
-                            value={pWorkNote}
-                            onChangeText={(val) => setProjectWorkNotes(prev => ({ ...prev, [projectId]: val }))}
-                          />
-
-                          <Text style={[styles.uploadTitle, { marginTop: 16, color: "#1e40af" }]}>
-                            📸 รูปถ่ายงานเพิ่มเติม:
-                          </Text>
-                          <TouchableOpacity style={styles.uploadBtnInfo} onPress={() => pickImage("work", projectId)} activeOpacity={0.8}>
-                            <View style={styles.uploadIconWrapInfo}>
-                              <Camera size={24} color="#2563eb" />
-                            </View>
-                            <View style={{ flex: 1 }}>
-                              <Text style={styles.uploadTitleInfo}>
-                                {pWorkImgs.length > 0 ? "เพิ่มรูปงานที่ทำ" : "แนบรูปภาพเพิ่มเติม"}
-                              </Text>
-                              <Text style={styles.uploadSubtitle}>
-                                {pWorkImgs.length > 0 ? `แนบไว้แล้ว ${pWorkImgs.length} รูป` : "แตะเพื่อเปิดกล้องหรือคลังรูปภาพ"}
-                              </Text>
-                            </View>
-                            <View style={styles.uploadPlusWrap}>
-                              <Text style={styles.uploadPlusText}>+</Text>
-                            </View>
-                          </TouchableOpacity>
-                          <View style={styles.imagePreviewRow}>
-                            {pWorkImgs.map((uri: string, idx: number) => (
-                              <View key={idx} style={styles.previewWrap}>
-                                <TouchableOpacity onPress={() => setSelectedImage(uri)} activeOpacity={0.8}>
-                                  <Image source={{ uri }} style={[styles.previewImg, { borderColor: "#93c5fd" }]} />
-                                </TouchableOpacity>
-                                <TouchableOpacity style={styles.removeImgBtn} onPress={() => removeImage("work", idx, projectId)}>
-                                  <XCircle size={18} color="white" />
-                                </TouchableOpacity>
-                              </View>
-                            ))}
-                          </View>
-                        </View>
-                      </View>
-
-                      {/* Save Button for this project */}
-                      <View style={{ marginTop: 24, marginBottom: 8 }}>
-                        <TouchableOpacity onPress={() => handleSave(projectId, project.items)} style={styles.saveBtnShadow} activeOpacity={0.8}>
-                          <LinearGradient
-                            colors={["#10b981", "#059669"]}
-                            start={{ x: 0, y: 0 }}
-                            end={{ x: 1, y: 1 }}
-                            style={styles.saveBtn}
-                          >
-                            <CheckCircle color="white" size={22} />
-                            <Text style={styles.saveBtnText}>{isProjectCleared ? "บันทึกการแก้ไข" : "บันทึกข้อมูลหน้างานนี้"}</Text>
-                          </LinearGradient>
-                        </TouchableOpacity>
-                      </View>
-                    </View>
-                  )}
                 </View>
-              );
-            })}
-
-            {/* รับของคืนจากหน้างาน (ขากลับ): ของที่ส่งเกินจำนวน/รายการถูกลบ · ยืนยันทีละรายการ ไม่เข้าคลัง */}
-            {doReturns.list.length > 0 && (
-              <View style={styles.returnCard}>
-                <Text style={styles.returnTitle}>↩ รับของคืนจากหน้างาน (ขากลับ)</Text>
-                {doReturns.list.map((r: any) => {
-                  const picked = r.status === "picked";
-                  const qty = Number(picked ? r.picked_qty : r.qty) || 0;
-                  const qtyText = String(Math.round(qty * 100) / 100);
-                  return (
-                    <View key={r.id} style={[styles.returnRow, picked && { opacity: 0.65 }]}>
-                      <View style={{ flex: 1, gap: 2 }}>
-                        <Text style={styles.returnName}>
-                          {r.name} <Text style={[styles.returnQty, picked && { color: "#059669" }]}>{qtyText} {r.unit}</Text>
-                        </Text>
-                        <Text style={styles.returnMeta}>
-                          {(r.reason === "deleted" ? "ลบรายการแล้ว" : "แก้จำนวนลด") + (picked ? " · รับคืนแล้ว โดย " + r.picked_by : " · รอรับคืน")}
-                        </Text>
+                {stKey !== "pending" && (chips || !!ln.repair_shop || !!ln.note) && (
+                  <View style={{ marginTop: 6, gap: 4 }}>
+                    {chips && (
+                      <View style={s.chips}>
+                        <Text style={[s.chip, s.chipOk]}>ส่งจริง {fmt(ln.actual_qty)}</Text>
+                        {ln.returned_qty > 0 && <Text style={[s.chip, s.chipBack]}>ตีกลับ {fmt(ln.returned_qty)} · {ln.return_type === "repair" ? "ส่งซ่อม" : "กลับคลัง"}</Text>}
+                        {ln.missing_qty > 0 && <Text style={[s.chip, s.chipMiss]}>ขาด {fmt(ln.missing_qty)}{ln.missing_acked ? " · รับทราบแล้ว" : ""}</Text>}
                       </View>
-                      {!picked && doReturns.pickable && (
-                        <TouchableOpacity
-                          style={styles.returnBtn}
-                          onPress={() => setPickReturn({ id: Number(r.id), label: r.name + " (" + r.unit + ")", max: qty, qty: qtyText, busy: false, error: "" })}
-                          accessibilityRole="button"
-                          accessibilityLabel={"รับคืนแล้ว " + r.name}
-                        >
-                          <Text style={styles.returnBtnText}>รับคืนแล้ว</Text>
+                    )}
+                    {!!ln.repair_shop && (
+                      <Text style={s.note}>
+                        <Text style={s.muted}>ร้านซ่อม </Text>
+                        {ln.repair_shop}
+                      </Text>
+                    )}
+                    {!!ln.note && (
+                      <Text style={s.note}>
+                        <Text style={s.muted}>หมายเหตุ </Text>
+                        {ln.note}
+                      </Text>
+                    )}
+                  </View>
+                )}
+                {xsubs.map((sub) => (
+                  <View key={sub.id} style={s.xsub}>
+                    <Text style={s.xsubName}>└ {sub.name}</Text>
+                    <PicButton onOpen={openViewer} label="รูป" list={extraPhotos(sub.photos, "จัดของรอบ " + extras.round + " · " + sub.name)} />
+                    <Text style={s.xsubQty}>
+                      {fmt(sub.qty)} {sub.unit}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            );
+          })}
+        </View>
+      </View>
+    );
+  };
+
+  // หลักฐานการส่ง: รูปรวม/งานเพิ่มเติม บันทึกครั้งเดียวต่อหน้างาน (เก็บซ้ำทุกบรรทัด) → แสดงครั้งเดียว
+  const renderEvidence = (project: Project) => {
+    const saved = project.rows.filter((r) => r.delivery_status !== PENDING).map(lineOf);
+    if (!saved.length) return null;
+    const union = (pick: (ln: Line) => string | null) => Array.from(new Set(saved.flatMap((ln) => splitList(pick(ln)).map(toUri))));
+    const proof = union((ln) => ln.proof_image);
+    const back = saved.some((ln) => ln.returned_qty > 0) ? union((ln) => ln.damaged_image) : [];
+    const miss = saved.some((ln) => ln.missing_qty > 0) ? union((ln) => ln.missing_group_image) : [];
+    const work = union((ln) => ln.work_image);
+    const notes = Array.from(new Set(saved.map((ln) => String(ln.work_note || "").trim()).filter(Boolean)));
+    if (!proof.length && !back.length && !miss.length && !work.length && !notes.length) return null;
+    const block = (label: string, list: string[]) =>
+      list.length ? (
+        <View style={s.evBlock} key={label}>
+          <Text style={s.evLabel}>
+            {label} <Text style={s.muted}>{list.length} รูป</Text>
+          </Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            <Thumbs onOpen={openViewer} list={list} />
+          </ScrollView>
+        </View>
+      ) : null;
+    return (
+      <View style={[s.card, { marginTop: 12 }]}>
+        <Text style={s.secTitleCard}>หลักฐานการส่ง</Text>
+        <Text style={s.muted}>รูปรวมของหน้างานนี้ที่ถ่ายตอนบันทึกส่ง · กดรูปเพื่อดูรูปใหญ่</Text>
+        {block("รูปส่งของ", proof)}
+        {block("รูปของตีกลับ", back)}
+        {block("รูปของขาด (รวม)", miss)}
+        {(notes.length > 0 || work.length > 0) && (
+          <View style={s.evBlock}>
+            <Text style={s.evLabel}>งานเพิ่มเติม</Text>
+            {notes.length > 0 && <Text style={s.workText}>{notes.join("\n")}</Text>}
+            {work.length > 0 && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                <Thumbs onOpen={openViewer} list={work} />
+              </ScrollView>
+            )}
+          </View>
+        )}
+      </View>
+    );
+  };
+
+  const formatThaiDate = (dateStr: string, deliveredAt?: string) => {
+    const v = deliveredAt && !String(deliveredAt).startsWith("0000") ? deliveredAt : dateStr;
+    const m = String(v || "").match(/^(\d{4})-(\d{2})-(\d{2})(?:\s+(\d{2}:\d{2}))?/);
+    if (!m) return "ไม่ระบุ";
+    let y = Number(m[1]);
+    if (y > 2500) y -= 543; // แสดงปี ค.ศ. ทั้งแอป
+    return `${m[3]}/${m[2]}/${y}${m[4] ? " เวลา " + m[4] + " น." : ""}`;
+  };
+
+  const renderProject = (project: Project, pIndex: number) => {
+    const first = project.rows[0] || {};
+    const f = forms[project.key];
+    const pending = project.rows.filter((r) => r.delivery_status === PENDING);
+    const saved = project.rows.filter((r) => r.delivery_status !== PENDING);
+    // ช่องทางติดต่อ: เบอร์หน้างาน/ผู้ติดต่อ/ลูกค้า แยกด้วย , / | · ตัดซ้ำ
+    const phones: { label: string; phone: string }[] = [];
+    const seen = new Set<string>();
+    [
+      ["ผู้ติดต่อ", first.contact_phone],
+      ["เบอร์หน้างาน", first.p_phone],
+      ["เบอร์ลูกค้า", first.phone_number],
+    ].forEach(([label, v]) =>
+      String(v || "")
+        .split(/[,/|]/)
+        .map((p) => p.trim())
+        .filter((p) => p.replace(/[^0-9]/g, "").length >= 8)
+        .forEach((p) => {
+          const num = p.replace(/[^0-9]/g, "");
+          if (!seen.has(num)) {
+            seen.add(num);
+            phones.push({ label: String(label), phone: p });
+          }
+        })
+    );
+    const addr = String(first.p_address || [first.address, first.sub_district, first.district, first.province, first.zip_code].filter(Boolean).join(" ")).replace(/^[\s-]+/, "").trim();
+    const contact = String(first.contact_person || "").trim();
+    return (
+      <View key={project.key} style={[s.site, pIndex > 0 && s.siteSep]}>
+        <View style={s.card}>
+          <Text style={s.label}>หน้างาน / โครงการ</Text>
+          <Text style={s.siteName}>{first.project_name || "ไม่ระบุโครงการ"}</Text>
+          <View style={s.info}>
+            <View style={s.infoRow}>
+              <Text style={s.infoKey}>หน่วยงาน</Text>
+              <Text style={s.infoVal}>{first.customer_name || "ไม่ระบุลูกค้า"}</Text>
+            </View>
+            <View style={s.infoRow}>
+              <Text style={s.infoKey}>ผู้ติดต่อ</Text>
+              <Text style={[s.infoVal, !contact || contact === "-" ? s.muted : null]}>{contact && contact !== "-" ? contact : "ไม่ระบุ"}</Text>
+            </View>
+            <View style={s.infoRow}>
+              <Text style={s.infoKey}>โทร / ติดต่อ</Text>
+              <View style={[s.infoVal, s.chipsWrap]}>
+                {phones.length ? (
+                  phones.map((p) => (
+                    <TouchableOpacity key={p.phone} style={s.tel} onPress={() => Linking.openURL("tel:" + p.phone.replace(/[^0-9]/g, ""))} accessibilityRole="button" accessibilityLabel={"โทร " + p.phone}>
+                      <Text style={s.telText}>
+                        {p.phone} <Text style={s.telSmall}>กดโทร</Text>
+                      </Text>
+                    </TouchableOpacity>
+                  ))
+                ) : (
+                  <Text style={s.muted}>ไม่ระบุ</Text>
+                )}
+              </View>
+            </View>
+            <View style={s.infoRow}>
+              <Text style={s.infoKey}>ที่อยู่</Text>
+              <Text style={s.infoVal}>
+                {addr || <Text style={s.muted}>ไม่ระบุที่อยู่</Text>}
+                {mapLink ? (
+                  <Text style={s.mapLink} onPress={() => Linking.openURL(mapLink)}>
+                    {"  "}เปิดแผนที่
+                  </Text>
+                ) : (
+                  <Text style={s.muted}>{"  "}ยังไม่มีลิงก์แผนที่ (แนบที่ตารางจัดส่ง)</Text>
+                )}
+              </Text>
+            </View>
+            {!!first.delivery_date && (
+              <View style={s.infoRow}>
+                <Text style={s.infoKey}>{pending.length ? "วันที่ส่ง" : "ส่งเมื่อ"}</Text>
+                <Text style={s.infoVal}>{formatThaiDate(first.delivery_date, first.delivered_at)}</Text>
+              </View>
+            )}
+          </View>
+          {!f && pending.length > 0 && (
+            <TouchableOpacity style={s.mainBtn} onPress={() => openForm(project, false)} accessibilityRole="button">
+              <Text style={s.mainBtnText}>
+                บันทึกส่งของหน้างานนี้ <Text style={s.mainBtnSub}>· {pending.length} รายการ{saved.length ? "ที่ยังไม่ส่ง" : ""}</Text>
+              </Text>
+            </TouchableOpacity>
+          )}
+          {!f && saved.length > 0 && (
+            <TouchableOpacity style={[s.mainBtn, s.mainBtnEdit, pending.length > 0 && s.mainBtnSmall]} onPress={() => openForm(project, true)} accessibilityRole="button">
+              <Text style={s.mainBtnEditText}>
+                {pending.length ? "แก้ไขที่บันทึกแล้ว" : "แก้ไขข้อมูลที่บันทึกส่ง"} <Text style={s.mainBtnSub}>· {saved.length} รายการ</Text>
+              </Text>
+            </TouchableOpacity>
+          )}
+        </View>
+        {f ? (
+          renderForm(project, f)
+        ) : (
+          <>
+            {renderItems(project)}
+            {Number(first.project_id) === Number(extras.project) && extras.other_subs.length > 0 && (
+              <View style={[s.card, { marginTop: 12 }]}>
+                <Text style={s.evLabel}>
+                  รายการย่อยอื่นที่ขึ้นรถรอบ {extras.round} <Text style={s.muted}>จากหน้าเช็คของส่ง ไม่อยู่ในใบส่ง</Text>
+                </Text>
+                {extras.other_subs.map((sub) => (
+                  <View key={sub.id} style={[s.xsub, { paddingLeft: 0 }]}>
+                    <Text style={s.xsubName}>
+                      └ {sub.name}
+                      {sub.parent ? <Text style={s.muted}> ส่วนของ {sub.parent}</Text> : null}
+                    </Text>
+                    <PicButton onOpen={openViewer} label="รูป" list={extraPhotos(sub.photos, "จัดของรอบ " + extras.round + " · " + sub.name)} />
+                    <Text style={s.xsubQty}>
+                      {fmt(sub.qty)} {sub.unit}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
+            {renderEvidence(project)}
+          </>
+        )}
+      </View>
+    );
+  };
+
+  const v = viewer ? viewer.list[viewer.index] : null;
+  return (
+    <View style={{ flex: 1 }}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+        <View style={s.container}>
+          <ScrollView contentContainerStyle={{ paddingBottom: 60 }} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={["#2563eb"]} />}>
+            <LinearGradient colors={["#1e3a8a", "#2563eb", "#3b82f6"]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.head}>
+              <View style={s.headTop}>
+                <TouchableOpacity onPress={() => router.push("/DriverTasks")} style={s.back} activeOpacity={0.8} accessibilityRole="button" accessibilityLabel="ย้อนกลับไปหน้าใบงาน">
+                  <ChevronLeft size={18} color="#ffffff" />
+                  <Text style={s.backText}>ย้อนกลับ</Text>
+                </TouchableOpacity>
+                {rows.length > 0 && (
+                  <View style={[s.pill, pendingCount ? s.pillPending : problemCount ? s.pillIssue : s.pillDone]}>
+                    <Text style={[s.pillText, { color: pendingCount ? "#92400e" : problemCount ? "#991b1b" : "#166534" }]}>
+                      {pendingCount ? `รอส่ง ${pendingCount} รายการ` : problemCount ? `ส่งแล้ว · มีปัญหา ${problemCount} รายการ` : "ส่งครบแล้ว"}
+                    </Text>
+                  </View>
+                )}
+              </View>
+              <Text style={s.kicker}>ใบส่งของ {String(do_no || "")}</Text>
+              <Text style={s.title}>หน้างาน {displayDoNo}</Text>
+              {rows.length > 0 && (
+                <View style={s.meta}>
+                  <Text style={s.metaKey}>รถ / คนส่ง</Text>
+                  <Text style={s.metaVal}>{String(rows[0].sender_name || "").trim() || "ไม่ระบุ"}</Text>
+                </View>
+              )}
+            </LinearGradient>
+
+            <View style={s.body}>
+              {/* ห้ามส่ง · ต้องนำกลับ: รายการถูกลบหลังขึ้นรถไปกับใบนี้ (เว็บ 21 พ.ย. 69) บนสุด · กดรับคืนครบก่อนจึงบันทึกส่งของได้ */}
+              {mustReturns.length > 0 && (
+                <View style={[s.returnCard, s.mustCard]}>
+                  <Text style={s.returnTitle}>ห้ามส่ง · ต้องนำกลับ {mustReturns.length} รายการ</Text>
+                  <Text style={s.mustHint}>รายการเหล่านี้ถูกลบหรือยกเลิกหลังขึ้นรถแล้ว ห้ามลงที่หน้างาน กด "รับคืนแล้ว" ให้ครบก่อน จึงบันทึกส่งของได้</Text>
+                  {mustReturns.map(renderReturnRow)}
+                </View>
+              )}
+
+              {projects.map(renderProject)}
+
+              {/* รับของคืนจากหน้างาน (ขากลับ): ของที่ส่งเกินจำนวน/รายการถูกลบ · ยืนยันทีละรายการ ไม่เข้าคลัง */}
+              {otherReturns.length > 0 && (
+                <View style={s.returnCard}>
+                  <Text style={s.returnTitle}>รับของคืนจากหน้างาน (ขากลับ)</Text>
+                  {otherReturns.map(renderReturnRow)}
+                </View>
+              )}
+
+              {/* ปิดจ๊อบบิลนี้: งานในตารางงานขนส่งของใบนี้ = ส่งเสร็จแล้ว · บันทึกส่งครบ + รับคืนครบก่อน · ยกเลิก = กลับเป็นกำลังส่ง */}
+              {!!job && job.jobs > 0 && (() => {
+                const closed = job.open === 0;
+                const block = job.pending > 0 ? "บันทึกส่งครบทุกรายการก่อน จึงปิดจ๊อบได้" : job.must > 0 ? "กดรับคืนรายการห้ามส่งให้ครบก่อน จึงปิดจ๊อบได้" : "";
+                return (
+                  <View style={s.jobCard}>
+                    <Text style={s.jobTitle}>ปิดจ๊อบ</Text>
+                    <Text style={s.muted}>
+                      {closed ? "งานในตารางงานขนส่งส่งเสร็จแล้ว" + (job.closed_at ? " " + job.closed_at.slice(8, 10) + "/" + job.closed_at.slice(5, 7) + "/" + job.closed_at.slice(0, 4) + " " + job.closed_at.slice(11, 16) : "") : block || "กดแล้วงานในตารางงานขนส่งของใบนี้ = ส่งเสร็จแล้ว"}
+                    </Text>
+                    <View style={{ flexDirection: "row", gap: 8, marginTop: 6 }}>
+                      <TouchableOpacity
+                        style={[s.jobBtn, (closed || !!block || jobBusy) && { opacity: 0.5 }]}
+                        disabled={closed || !!block || jobBusy}
+                        onPress={() => runJob(false)}
+                        accessibilityRole="button"
+                        accessibilityLabel="ปิดจ๊อบบิลนี้"
+                      >
+                        <Text style={s.jobBtnText}>{closed ? "ปิดจ๊อบแล้ว" : "ปิดจ๊อบบิลนี้"}</Text>
+                      </TouchableOpacity>
+                      {closed && (
+                        <TouchableOpacity style={[s.jobUndo, jobBusy && { opacity: 0.5 }]} disabled={jobBusy} onPress={() => runJob(true)} accessibilityRole="button" accessibilityLabel="ยกเลิกปิดจ๊อบ">
+                          <Text style={s.jobUndoText}>ยกเลิกปิดจ๊อบ</Text>
                         </TouchableOpacity>
                       )}
                     </View>
-                  );
-                })}
-              </View>
-            )}
+                  </View>
+                );
+              })()}
+            </View>
           </ScrollView>
         </View>
       </KeyboardAvoidingView>
 
       {/* ยืนยันรับคืน: แก้จำนวนได้ (รับไม่ครบ ส่วนที่เหลือรอรอบถัดไป) */}
       <Modal visible={!!pickReturn} transparent animationType="fade" onRequestClose={() => setPickReturn(null)}>
-        <View style={styles.modalOverlay}>
+        <View style={s.modalDim}>
           {pickReturn && (
-            <View style={styles.returnModal}>
-              <Text style={styles.returnModalTitle}>รับของคืนแล้ว</Text>
-              <Text style={styles.returnMeta}>{pickReturn.label}</Text>
-              <TextInput
-                style={styles.returnInput}
-                value={pickReturn.qty}
-                onChangeText={(t) => setPickReturn({ ...pickReturn, qty: t, error: "" })}
-                keyboardType="decimal-pad"
-                accessibilityLabel="จำนวนที่รับคืน"
-              />
-              {!!pickReturn.error && <Text style={styles.returnError}>{pickReturn.error}</Text>}
+            <View style={s.returnModal}>
+              <Text style={s.returnModalTitle}>รับของคืนแล้ว</Text>
+              <Text style={s.returnMeta}>{pickReturn.label}</Text>
+              <TextInput style={s.returnInput} value={pickReturn.qty} onChangeText={(t) => setPickReturn({ ...pickReturn, qty: t, error: "" })} keyboardType="decimal-pad" accessibilityLabel="จำนวนที่รับคืน" />
+              {!!pickReturn.error && <Text style={s.returnError}>{pickReturn.error}</Text>}
               <View style={{ flexDirection: "row", gap: 10 }}>
-                <TouchableOpacity style={[styles.returnModalBtn, { backgroundColor: "#e2e8f0" }]} onPress={() => setPickReturn(null)} disabled={pickReturn.busy}>
+                <TouchableOpacity style={[s.returnModalBtn, { backgroundColor: "#e2e8f0" }]} onPress={() => setPickReturn(null)} disabled={pickReturn.busy}>
                   <Text style={{ fontWeight: "700", color: "#334155" }}>ยกเลิก</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  style={[styles.returnModalBtn, { backgroundColor: "#ef4444" }, pickReturn.busy && { opacity: 0.6 }]}
+                  style={[s.returnModalBtn, { backgroundColor: "#ef4444" }, pickReturn.busy && { opacity: 0.6 }]}
                   disabled={pickReturn.busy}
                   onPress={async () => {
                     const qty = Number(pickReturn.qty);
@@ -1160,20 +1182,12 @@ export default function DriverConfirmItems() {
                     if (qty > pickReturn.max + 0.001) return setPickReturn({ ...pickReturn, error: "รับคืนได้ไม่เกิน " + pickReturn.max });
                     setPickReturn({ ...pickReturn, busy: true, error: "" });
                     try {
-                      let fullname = "";
-                      try {
-                        const AsyncStorage = require("@react-native-async-storage/async-storage").default;
-                        const userJson = (await AsyncStorage.getItem("user")) || (await AsyncStorage.getItem("user_data")) || (await AsyncStorage.getItem("userInfo"));
-                        if (userJson) {
-                          const u = JSON.parse(userJson);
-                          fullname = u.fullname || u.name || u.username || "";
-                        }
-                      } catch (e) {}
+                      const user = await getUser();
                       const form = new FormData();
                       form.append("do_no", String(do_no));
                       form.append("return_id", String(pickReturn.id));
                       form.append("qty", String(qty));
-                      form.append("fullname", fullname);
+                      form.append("fullname", user.fullname);
                       const res = await axios.post(`${API_BASE}/api_mobile.php?action=pick_delivery_return`, form, { headers: { "Content-Type": "multipart/form-data" } });
                       if (res.data?.status !== "success") throw new Error(res.data?.message || "บันทึกไม่สำเร็จ");
                       setPickReturn(null);
@@ -1193,26 +1207,28 @@ export default function DriverConfirmItems() {
         </View>
       </Modal>
 
-      {/* Image Viewer Modal - ย้ายออกมานอก KeyboardAvoidingView เพื่อป้องกันการถูกซ่อน/บดบัง */}
-      <Modal
-        visible={!!selectedImage}
-        transparent={true}
-        animationType="fade"
-        onRequestClose={() => setSelectedImage(null)} // รองรับการกด Back บน Android
-      >
-        <View style={styles.modalOverlay}>
-          <TouchableOpacity
-            style={styles.modalCloseBtn}
-            onPress={() => setSelectedImage(null)}
-          >
-            <XCircle color="white" size={36} />
+      {/* ดูรูปใหญ่ เลื่อนรูปก่อนหน้า/ถัดไปได้ */}
+      <Modal visible={!!viewer} transparent animationType="fade" onRequestClose={() => setViewer(null)}>
+        <View style={s.viewer}>
+          <TouchableOpacity style={s.viewerClose} onPress={() => setViewer(null)} accessibilityRole="button" accessibilityLabel="ปิดรูป">
+            <Text style={s.viewerCloseText}>ปิด</Text>
           </TouchableOpacity>
-          {selectedImage && (
-            <Image
-              source={{ uri: selectedImage }}
-              style={styles.modalImage}
-              resizeMode="contain"
-            />
+          {v && <Image source={{ uri: v.src }} style={s.viewerImg} resizeMode="contain" />}
+          {!!v && (!!v.cap || (viewer?.list.length || 0) > 1) && (
+            <Text style={s.viewerCap}>
+              {v.cap}
+              {(viewer?.list.length || 0) > 1 ? ` (${(viewer?.index || 0) + 1}/${viewer?.list.length})` : ""}
+            </Text>
+          )}
+          {viewer && viewer.list.length > 1 && (
+            <View style={s.viewerNav}>
+              <TouchableOpacity style={s.viewerBtn} onPress={() => setViewer({ ...viewer, index: (viewer.index - 1 + viewer.list.length) % viewer.list.length })}>
+                <Text style={s.viewerBtnText}>ก่อนหน้า</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={s.viewerBtn} onPress={() => setViewer({ ...viewer, index: (viewer.index + 1) % viewer.list.length })}>
+                <Text style={s.viewerBtnText}>ถัดไป</Text>
+              </TouchableOpacity>
+            </View>
           )}
         </View>
       </Modal>
@@ -1220,436 +1236,189 @@ export default function DriverConfirmItems() {
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#f1f5f9" },
+const s = StyleSheet.create({
+  container: { flex: 1, backgroundColor: "#eef2f7" },
+  muted: { color: "#94a3b8", fontWeight: "400" },
+
+  // หัวหน้า
+  head: { paddingTop: Platform.OS === "ios" ? 56 : 36, paddingBottom: 18, paddingHorizontal: 16, borderBottomLeftRadius: 20, borderBottomRightRadius: 20 },
+  headTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 12 },
+  back: { flexDirection: "row", alignItems: "center", gap: 2, paddingVertical: 6, paddingLeft: 8, paddingRight: 14, borderRadius: 999, borderWidth: 1, borderColor: "rgba(255,255,255,0.3)", backgroundColor: "rgba(255,255,255,0.12)" },
+  backText: { color: "#fff", fontSize: 14, fontWeight: "600" },
+  pill: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999 },
+  pillPending: { backgroundColor: "#fef3c7" },
+  pillIssue: { backgroundColor: "#fee2e2" },
+  pillDone: { backgroundColor: "#dcfce7" },
+  pillText: { fontSize: 12.5, fontWeight: "700" },
+  kicker: { color: "#bfdbfe", fontSize: 13 },
+  title: { color: "#fff", fontSize: 22, fontWeight: "800", marginTop: 2 },
+  meta: { marginTop: 12, padding: 10, borderRadius: 12, borderWidth: 1, borderColor: "rgba(255,255,255,0.18)", backgroundColor: "rgba(15,23,42,0.16)" },
+  metaKey: { color: "#bfdbfe", fontSize: 12 },
+  metaVal: { color: "#fff", fontSize: 15, fontWeight: "700", marginTop: 2 },
+
+  body: { paddingHorizontal: 12, paddingTop: 14 },
+  site: {},
+  siteSep: { marginTop: 24, paddingTop: 18, borderTopWidth: 1, borderTopColor: "#cbd5e1", borderStyle: "dashed" },
+  card: { backgroundColor: "#fff", borderRadius: 16, borderWidth: 1, borderColor: "#e2e8f0", padding: 14, shadowColor: "#0f172a", shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.08, shadowRadius: 14, elevation: 2 },
+  label: { color: "#64748b", fontSize: 12.5 },
+  siteName: { fontSize: 18, fontWeight: "800", color: "#0f172a", marginTop: 2, marginBottom: 8 },
+  info: { borderTopWidth: 1, borderTopColor: "#eef2f6" },
+  infoRow: { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: "#eef2f6" },
+  infoKey: { color: "#64748b", fontSize: 12.5 },
+  infoVal: { color: "#0f172a", fontSize: 15, fontWeight: "500", marginTop: 1 },
+  chipsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 4 },
+  tel: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999, borderWidth: 1, borderColor: "#bfdbfe", backgroundColor: "#eff6ff" },
+  telText: { color: "#1e40af", fontWeight: "700", fontSize: 14.5 },
+  telSmall: { color: "#2563eb", fontWeight: "500", fontSize: 12 },
+  mapLink: { color: "#2563eb", fontWeight: "700", fontSize: 13.5, textDecorationLine: "underline" },
+  mainBtn: { marginTop: 14, paddingVertical: 14, borderRadius: 14, backgroundColor: "#2563eb", alignItems: "center", shadowColor: "#1d4ed8", shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.3, shadowRadius: 10, elevation: 3 },
+  mainBtnText: { color: "#fff", fontSize: 16, fontWeight: "700" },
+  mainBtnSub: { fontWeight: "400" },
+  mainBtnEdit: { backgroundColor: "#fff", borderWidth: 1.5, borderColor: "#93c5fd", shadowOpacity: 0.08 },
+  mainBtnEditText: { color: "#1e40af", fontSize: 16, fontWeight: "700" },
+  mainBtnSmall: { marginTop: 8, paddingVertical: 10 },
+
+  // รายการในใบ
+  listHead: { flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", justifyContent: "space-between", gap: 4, marginTop: 18, marginBottom: 8, marginHorizontal: 4 },
+  listTitle: { fontSize: 15.5, fontWeight: "800", color: "#0f172a" },
+  tally: { fontSize: 12.5, color: "#64748b" },
+  items: { backgroundColor: "#fff", borderRadius: 16, borderWidth: 1, borderColor: "#e2e8f0", overflow: "hidden" },
+  item: { paddingVertical: 11, paddingRight: 12, paddingLeft: 16 },
+  itemSep: { borderTopWidth: 1, borderTopColor: "#eef2f6" },
+  itemBar: { position: "absolute", left: 0, top: 10, bottom: 10, width: 3, borderTopRightRadius: 3, borderBottomRightRadius: 3 },
+  itemRow: { flexDirection: "row", gap: 10, alignItems: "flex-start" },
+  itemName: { fontSize: 15, fontWeight: "700", color: "#0f172a", lineHeight: 21 },
+  model: { fontSize: 12.5, color: "#64748b", marginTop: 1 },
+  itemQty: { fontSize: 17, fontWeight: "800", color: "#0f172a" },
+  itemUnit: { fontSize: 13, color: "#64748b", fontWeight: "500" },
+  badge: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: 999 },
+  badgeText: { fontSize: 12, fontWeight: "700" },
+  picRow: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 },
+  picBtn: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999, borderWidth: 1, borderColor: "#cbd5e1", backgroundColor: "#fff" },
+  picBtnText: { fontSize: 12, color: "#334155", fontWeight: "500" },
+  picBtnNum: { color: "#2563eb", fontWeight: "800" },
+  chips: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  chip: { fontSize: 12, fontWeight: "700", paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999, borderWidth: 1, overflow: "hidden" },
+  chipOk: { borderColor: "#86efac", backgroundColor: "#f0fdf4", color: "#047857" },
+  chipBack: { borderColor: "#fdba74", backgroundColor: "#fff7ed", color: "#c2410c" },
+  chipMiss: { borderColor: "#fca5a5", backgroundColor: "#fef2f2", color: "#b91c1c" },
+  note: { fontSize: 13.5, color: "#0f172a" },
+  xsub: { flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 6, paddingLeft: 14 },
+  xsubName: { flex: 1, fontSize: 13.5, color: "#334155" },
+  xsubQty: { fontSize: 13.5, fontWeight: "700", color: "#0f172a" },
+
+  // หลักฐานการส่ง
+  secTitleCard: { fontSize: 15.5, fontWeight: "800", color: "#0f172a" },
+  evBlock: { marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: "#eef2f6", gap: 6 },
+  evLabel: { fontSize: 13.5, fontWeight: "700", color: "#334155" },
+  workText: { fontSize: 14, color: "#0f172a", backgroundColor: "#f8fafc", borderLeftWidth: 3, borderLeftColor: "#93c5fd", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
+  thumbRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  thumbWrap: { position: "relative" },
+  thumb: { width: 64, height: 64, borderRadius: 10, backgroundColor: "#e2e8f0", borderWidth: 1, borderColor: "#cbd5e1" },
+  thumbX: { position: "absolute", top: -6, right: -6, width: 22, height: 22, borderRadius: 11, backgroundColor: "#ef4444", alignItems: "center", justifyContent: "center" },
+  thumbXText: { color: "#fff", fontWeight: "800", fontSize: 14, lineHeight: 16 },
+
+  // ฟอร์ม
+  form: { marginTop: 12, backgroundColor: "#f1f5f9", borderRadius: 18, borderWidth: 1, borderColor: "#dbe3ee", overflow: "hidden" },
+  formHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 14, paddingVertical: 12, backgroundColor: "#1e40af" },
+  formTitle: { color: "#fff", fontSize: 17, fontWeight: "800" },
+  formClose: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 999, borderWidth: 1, borderColor: "rgba(255,255,255,0.35)", backgroundColor: "rgba(255,255,255,0.16)" },
+  formCloseText: { color: "#fff", fontWeight: "700" },
+  stats: { flexDirection: "row", gap: 6, padding: 10, backgroundColor: "#fff", borderBottomWidth: 1, borderBottomColor: "#e2e8f0" },
+  stat: { flex: 1, paddingVertical: 6, paddingHorizontal: 8, borderRadius: 10, borderWidth: 1, borderColor: "#e2e8f0", backgroundColor: "#f8fafc" },
+  statNum: { fontSize: 17, fontWeight: "800" },
+  statLabel: { fontSize: 11.5, color: "#64748b" },
+  pickBar: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6, paddingHorizontal: 12, paddingTop: 12 },
+  pickBarText: { flex: 1, minWidth: 180, fontSize: 12.5, color: "#475569", fontWeight: "600" },
+  pickAll: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999, borderWidth: 1, borderColor: "#93c5fd", backgroundColor: "#eff6ff" },
+  pickAllText: { fontSize: 12.5, color: "#1d4ed8", fontWeight: "700" },
+  fillAll: { marginHorizontal: 12, marginTop: 10, paddingVertical: 9, borderRadius: 12, borderWidth: 1, borderColor: "#86efac", backgroundColor: "#f0fdf4", alignItems: "center" },
+  fillAllText: { color: "#047857", fontWeight: "700", fontSize: 13.5 },
+  fItem: { marginHorizontal: 12, marginTop: 10, padding: 12, paddingLeft: 14, borderRadius: 14, borderWidth: 1, borderColor: "#e2e8f0", borderLeftWidth: 4, backgroundColor: "#fff" },
+  fItemOff: { backgroundColor: "#f8fafc", paddingVertical: 10 },
+  fTop: { flexDirection: "row", alignItems: "center", gap: 10 },
+  tick: { width: 24, height: 24, borderRadius: 7, borderWidth: 2, borderColor: "#94a3b8", backgroundColor: "#fff", alignItems: "center", justifyContent: "center" },
+  tickOn: { borderColor: "#2563eb", backgroundColor: "#2563eb" },
+  tickMark: { color: "#fff", fontWeight: "900", fontSize: 14, lineHeight: 16 },
+  fName: { flex: 1, fontSize: 15, fontWeight: "700", color: "#0f172a", lineHeight: 21 },
+  need: { flexDirection: "row", alignItems: "baseline", paddingHorizontal: 10, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: "#bfdbfe", backgroundColor: "#eff6ff" },
+  needLabel: { fontSize: 11, color: "#3b82f6" },
+  needNum: { fontSize: 15, fontWeight: "800", color: "#1d4ed8" },
+  needUnit: { fontSize: 11.5, color: "#64748b" },
+  ackNote: { fontSize: 12.5, color: "#475569", backgroundColor: "#f8fafc", borderWidth: 1, borderColor: "#cbd5e1", borderRadius: 10, padding: 8, marginBottom: 8 },
+  qtys: { flexDirection: "row", gap: 8 },
+  qty: { flex: 1, minWidth: 0 },
+  qtyMiss: { width: 62 },
+  qtyLabel: { fontSize: 12, fontWeight: "700", marginBottom: 3, marginLeft: 2 },
+  step: { flexDirection: "row", alignItems: "stretch", height: 36, borderWidth: 1, borderRadius: 9, backgroundColor: "#fff", overflow: "hidden" },
+  stepBtn: { width: 30, alignItems: "center", justifyContent: "center", backgroundColor: "#f8fafc" },
+  stepBtnText: { fontSize: 18, fontWeight: "700" },
+  stepInput: { flex: 1, minWidth: 0, textAlign: "center", fontSize: 15.5, fontWeight: "700", color: "#0f172a", paddingVertical: 0 },
+  missOut: { height: 36, borderRadius: 9, borderWidth: 1, borderStyle: "dashed", borderColor: "#fca5a5", alignItems: "center", justifyContent: "center", backgroundColor: "rgba(255,255,255,0.75)" },
+  missOutOn: { backgroundColor: "#fff", borderStyle: "solid" },
+  missOutText: { fontSize: 15.5, fontWeight: "800", color: "#b91c1c" },
+  meter: { flexDirection: "row", height: 5, marginTop: 10, borderRadius: 999, overflow: "hidden", backgroundColor: "#e2e8f0" },
+  msgRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 6, minHeight: 26 },
+  msg: { flex: 1, fontSize: 12.5, fontWeight: "700" },
+  fill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999, borderWidth: 1, borderColor: "#86efac", backgroundColor: "#f0fdf4" },
+  fillText: { fontSize: 12, color: "#047857", fontWeight: "700" },
+  backBox: { marginTop: 8, padding: 10, borderRadius: 12, borderWidth: 1, borderStyle: "dashed", borderColor: "#fdba74", gap: 8 },
+  backTitle: { fontSize: 12.5, fontWeight: "700", color: "#c2410c" },
+  seg: { flexDirection: "row", gap: 6 },
+  segBtn: { flex: 1, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: "#e2e8f0", backgroundColor: "#fff", alignItems: "center" },
+  segOn: { borderColor: "#f97316", backgroundColor: "#fff7ed" },
+  segText: { fontSize: 13, fontWeight: "600", color: "#64748b" },
+  segTextOn: { color: "#c2410c", fontWeight: "800" },
+  input: { borderWidth: 1, borderColor: "#cbd5e1", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, fontSize: 14, color: "#0f172a", backgroundColor: "#fff" },
+  workNote: { marginHorizontal: 12, minHeight: 72, textAlignVertical: "top" },
+  secTitle: { marginHorizontal: 14, marginTop: 16, marginBottom: 2, fontSize: 13, fontWeight: "700", color: "#475569" },
+  picker: { marginHorizontal: 12, marginTop: 8, padding: 10, borderRadius: 12, borderWidth: 1, borderStyle: "dashed", backgroundColor: "#fff", gap: 6 },
+  pickerHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  pickerTitle: { fontSize: 13.5, fontWeight: "700", color: "#0f172a" },
+  pickerCount: { fontSize: 12, color: "#64748b" },
+  pickerHint: { fontSize: 12, color: "#64748b" },
+  addTile: { width: 64, height: 64, borderRadius: 10, borderWidth: 1, borderStyle: "dashed", borderColor: "#94a3b8", alignItems: "center", justifyContent: "center" },
+  addPlus: { fontSize: 18, fontWeight: "800", color: "#475569" },
+  addText: { fontSize: 10, color: "#475569" },
+  formError: { marginHorizontal: 12, marginTop: 12, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: "#fecaca", backgroundColor: "#fef2f2", color: "#b91c1c", fontWeight: "600" },
+  formBtns: { flexDirection: "row", gap: 10, padding: 12, marginTop: 6 },
+  btn: { flex: 1, height: 48, borderRadius: 12, alignItems: "center", justifyContent: "center" },
+  btnGhost: { borderWidth: 1, borderColor: "#cbd5e1", backgroundColor: "#fff" },
+  btnGhostText: { color: "#334155", fontWeight: "700", fontSize: 15 },
+  btnPrimary: { flex: 2, backgroundColor: "#2563eb" },
+  btnPrimaryText: { color: "#fff", fontWeight: "800", fontSize: 15.5 },
+
   // รับของคืนจากหน้างาน (ขากลับ)
-  returnCard: { marginHorizontal: 16, marginTop: 8, marginBottom: 24, padding: 14, borderRadius: 16, borderWidth: 2, borderColor: "#ef4444", backgroundColor: "#fff", gap: 4 },
-  returnTitle: { fontSize: 16, fontWeight: "800", color: "#b91c1c", marginBottom: 4 },
+  returnCard: { marginTop: 20, marginBottom: 12, padding: 14, borderRadius: 16, borderWidth: 1, borderColor: "#fecaca", backgroundColor: "#fff", gap: 4 },
+  jobCard: { marginTop: 16, marginBottom: 12, padding: 14, borderRadius: 16, borderWidth: 1, borderColor: "#e2e8f0", backgroundColor: "#fff", gap: 4 },
+  jobTitle: { fontSize: 15.5, fontWeight: "800", color: "#0f172a" },
+  jobBtn: { paddingHorizontal: 16, paddingVertical: 11, borderRadius: 12, backgroundColor: "#16a34a" },
+  jobBtnText: { color: "#fff", fontWeight: "800" },
+  jobUndo: { paddingHorizontal: 14, paddingVertical: 11, borderRadius: 12, borderWidth: 1, borderColor: "#cbd5e1", backgroundColor: "#fff" },
+  jobUndoText: { color: "#334155", fontWeight: "700" },
+  returnTitle: { fontSize: 15.5, fontWeight: "800", color: "#b91c1c", marginBottom: 4 },
   returnRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 10, borderTopWidth: 1, borderTopColor: "#fee2e2" },
   returnName: { fontSize: 15, fontWeight: "700", color: "#0f172a" },
   returnQty: { color: "#b91c1c", fontWeight: "800" },
   returnMeta: { fontSize: 12.5, color: "#64748b" },
   returnBtn: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12, backgroundColor: "#ef4444" },
   returnBtnText: { color: "#fff", fontWeight: "800" },
+  mustCard: { marginTop: 0, borderWidth: 2, borderColor: "#ef4444" },
+  mustHint: { fontSize: 13, color: "#7f1d1d", marginBottom: 2 },
+  modalDim: { flex: 1, backgroundColor: "rgba(15,23,42,0.55)", justifyContent: "center", alignItems: "center" },
   returnModal: { width: "86%", maxWidth: 380, backgroundColor: "#fff", borderRadius: 18, padding: 18, gap: 10 },
   returnModalTitle: { fontSize: 18, fontWeight: "800", color: "#b91c1c" },
   returnInput: { borderWidth: 1, borderColor: "#cbd5e1", borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 18, fontWeight: "700", color: "#0f172a" },
   returnError: { color: "#b91c1c", fontSize: 13 },
   returnModalBtn: { flex: 1, alignItems: "center", paddingVertical: 12, borderRadius: 12 },
 
-  // Modal Styles ปรับแต่งให้แสดงผลชัดเจนขึ้น
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.95)",
-    justifyContent: "center",
-    alignItems: "center",
-    zIndex: 9999, // ให้แน่ใจว่าอยู่บนสุดเสมอ
-  },
-  modalCloseBtn: {
-    position: "absolute",
-    top: Platform.OS === "ios" ? 60 : 40,
-    right: 20,
-    zIndex: 10000,
-    padding: 12, // เพิ่มพื้นที่ในการกดให้ใหญ่ขึ้น
-  },
-  modalImage: {
-    width: "100%",
-    height: "80%",
-  },
-
-  // Header Gradient
-  headerGradient: {
-    paddingTop: Platform.OS === 'ios' ? 60 : 40,
-    paddingBottom: 60,
-    paddingHorizontal: 20,
-    borderBottomLeftRadius: 30,
-    borderBottomRightRadius: 30,
-    alignItems: 'center',
-  },
-  headerTitle: { color: "white", fontSize: 22, fontWeight: "800", letterSpacing: 0.5 },
-  doNoBadge: {
-    backgroundColor: "rgba(255,255,255,0.25)",
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 20,
-    marginTop: 10,
-  },
-  doNoText: { color: "white", fontSize: 15, fontWeight: "700" },
-
-  // Project Card
-  projectCard: {
-    backgroundColor: "white",
-    marginHorizontal: 16,
-    borderRadius: 20,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.1,
-    shadowRadius: 10,
-    elevation: 8,
-    marginBottom: 24,
-    overflow: "hidden",
-  },
-  projectCardFirst: {
-    marginTop: -40,
-  },
-  projectInfoSection: {
-    padding: 16,
-    gap: 12,
-    backgroundColor: "white",
-  },
-  projectItemsSection: {
-    padding: 16,
-    backgroundColor: "#f8fafc",
-    borderTopWidth: 1,
-    borderTopColor: "#f1f5f9",
-  },
-
-  infoRow: { flexDirection: "row", alignItems: "center", gap: 12 },
-  iconWrap: { padding: 10, borderRadius: 12 },
-  infoTextBold: { color: "#1e293b", fontWeight: "800", fontSize: 16, flex: 1 },
-  infoText: { color: "#475569", fontSize: 15, flex: 1 },
-  divider: { height: 1, backgroundColor: "#f1f5f9", marginVertical: 4 },
-
-  // 🟢 Styles ใหม่สำหรับช่องทางติดต่อ (แยกบรรทัดชัดเจน)
-  contactContainer: {
-    marginTop: 8,
-    padding: 12,
-    backgroundColor: "#f8fafc",
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: "#e2e8f0",
-  },
-  contactHeaderTitle: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#475569",
-    marginBottom: 10,
-  },
-  contactBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#ffffff",
-    padding: 10,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: "#cbd5e1",
-    gap: 12,
-  },
-  contactIconWrap: {
-    backgroundColor: "#2563eb",
-    padding: 8,
-    borderRadius: 10,
-  },
-  contactBadgeLabel: {
-    color: "#64748b",
-    fontSize: 12,
-    fontWeight: "700",
-    marginBottom: 2,
-  },
-  contactBadgeText: {
-    color: "#1e293b",
-    fontWeight: "800",
-    fontSize: 15,
-  },
-
-  // Section
-  sectionContainer: {
-    marginHorizontal: 16,
-    marginTop: 24,
-  },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: "800",
-    color: "#0f172a",
-    marginBottom: 14,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-
-  // Item Card
-  itemCard: {
-    backgroundColor: "white",
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 16,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.05,
-    shadowRadius: 8,
-    elevation: 3,
-    borderWidth: 1,
-    borderColor: "#f1f5f9",
-  },
-  subItemCard: {
-    marginLeft: 24,
-    backgroundColor: "#fafaf9",
-    borderLeftWidth: 4,
-    borderLeftColor: "#f59e0b",
-  },
-  subItemLine: {
-    position: "absolute",
-    left: -24,
-    top: 24,
-    width: 24,
-    height: 2,
-    backgroundColor: "#f59e0b",
-  },
-  itemHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-    marginBottom: 14,
-  },
-  itemName: { fontWeight: "700", fontSize: 16, color: "#1e293b", marginBottom: 6 },
-  subItemName: { color: "#d97706", fontSize: 15 },
-  itemModel: {
-    fontSize: 13,
-    color: "#0284c7",
-    backgroundColor: "#e0f2fe",
-    alignSelf: "flex-start",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-    overflow: "hidden",
-    fontWeight: "600",
-  },
-  qtyBadge: {
-    backgroundColor: "#f1f5f9",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  qtyBadgeText: { color: "#475569", fontSize: 13, fontWeight: "800" },
-
-  inputGroup: { flexDirection: "row", gap: 12, marginBottom: 14 },
-  inputWrapper: { flex: 1 },
-  labelSuccess: { fontSize: 14, color: "#059669", fontWeight: "800", marginBottom: 6 },
-  labelDanger: { fontSize: 14, color: "#dc2626", fontWeight: "800", marginBottom: 6 },
-  input: {
-    borderWidth: 1.5,
-    borderRadius: 12,
-    padding: 12,
-    textAlign: "center",
-    fontSize: 18,
-    fontWeight: "700",
-  },
-  inputSuccess: {
-    borderColor: "#a7f3d0",
-    backgroundColor: "#ecfdf5",
-    color: "#059669",
-  },
-  inputDanger: {
-    borderColor: "#fecaca",
-    backgroundColor: "#fef2f2",
-    color: "#dc2626",
-  },
-
-  returnOptionBox: {
-    backgroundColor: "#f8fafc",
-    padding: 14,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: "#e2e8f0",
-    marginBottom: 14,
-  },
-  returnOptionTitle: {
-    fontSize: 14,
-    fontWeight: "700",
-    color: "#64748b",
-    marginBottom: 12,
-  },
-  radioGroup: { flexDirection: "row", gap: 12, marginBottom: 4 },
-  radioCard: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    paddingVertical: 12,
-    borderRadius: 10,
-    borderWidth: 1.5,
-    borderColor: "#e2e8f0",
-    backgroundColor: "white",
-  },
-  radioCardActiveW: { borderColor: "#ea580c", backgroundColor: "#fff7ed" },
-  radioCardActiveR: { borderColor: "#8b5cf6", backgroundColor: "#f5f3ff" },
-  radioText: { fontSize: 14, fontWeight: "700" },
-  repairInput: {
-    marginTop: 12,
-    borderWidth: 1.5,
-    borderColor: "#ddd6fe",
-    backgroundColor: "white",
-    padding: 12,
-    borderRadius: 10,
-    fontSize: 15,
-    color: "#6d28d9",
-    fontWeight: "600",
-  },
-
-  noteInput: {
-    borderWidth: 1.5,
-    borderColor: "#e2e8f0",
-    backgroundColor: "#f8fafc",
-    padding: 14,
-    borderRadius: 12,
-    fontSize: 15,
-    color: "#334155",
-  },
-
-  // Upload Sections
-  uploadSection: {
-    backgroundColor: "white",
-    padding: 16,
-    borderRadius: 16,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 5,
-    elevation: 2,
-  },
-  uploadTitle: {
-    fontWeight: "800",
-    fontSize: 16,
-    color: "#334155",
-    marginBottom: 14,
-  },
-  uploadBtnPrimary: {
-    backgroundColor: "#ffffff",
-    borderWidth: 1,
-    borderColor: "#e0e7ff",
-    padding: 16,
-    borderRadius: 16,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 14,
-    shadowColor: "#4338ca",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.06,
-    shadowRadius: 8,
-    elevation: 3,
-  },
-  uploadIconWrapPrimary: { backgroundColor: "#eef2ff", padding: 12, borderRadius: 12 },
-  uploadTitlePrimary: { color: "#312e81", fontWeight: "800", fontSize: 16, marginBottom: 2 },
-
-  uploadBtnDanger: {
-    backgroundColor: "#ffffff",
-    borderWidth: 1,
-    borderColor: "#fee2e2",
-    padding: 16,
-    borderRadius: 16,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 14,
-    shadowColor: "#dc2626",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.06,
-    shadowRadius: 8,
-    elevation: 3,
-  },
-  uploadIconWrapDanger: { backgroundColor: "#fef2f2", padding: 12, borderRadius: 12 },
-  uploadTitleDanger: { color: "#7f1d1d", fontWeight: "800", fontSize: 16, marginBottom: 2 },
-
-  workExtraBox: {
-    backgroundColor: "white",
-    padding: 16,
-    borderRadius: 16,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 5,
-    elevation: 2,
-  },
-  workNoteInput: {
-    backgroundColor: "#f8fafc",
-    borderWidth: 1.5,
-    borderColor: "#e2e8f0",
-    borderRadius: 12,
-    padding: 14,
-    height: 100,
-    textAlignVertical: "top",
-    fontSize: 15,
-    color: "#334155",
-  },
-  uploadBtnInfo: {
-    backgroundColor: "#ffffff",
-    borderWidth: 1,
-    borderColor: "#dbeafe",
-    padding: 16,
-    borderRadius: 16,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 14,
-    shadowColor: "#2563eb",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.06,
-    shadowRadius: 8,
-    elevation: 3,
-  },
-  uploadIconWrapInfo: { backgroundColor: "#eff6ff", padding: 12, borderRadius: 12 },
-  uploadTitleInfo: { color: "#1e3a8a", fontWeight: "800", fontSize: 16, marginBottom: 2 },
-
-  uploadSubtitle: { color: "#64748b", fontSize: 13, fontWeight: "600" },
-  uploadPlusWrap: {
-    backgroundColor: "#f8fafc",
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    justifyContent: "center",
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#f1f5f9",
-  },
-  uploadPlusText: { color: "#94a3b8", fontSize: 22, fontWeight: "500", lineHeight: 24, marginTop: -2 },
-
-  imagePreviewRow: { flexDirection: "row", flexWrap: "wrap", gap: 14, marginTop: 14 },
-  previewWrap: { position: "relative" },
-  previewImg: { width: 80, height: 80, borderRadius: 12, borderWidth: 2, borderColor: "#e2e8f0" },
-  removeImgBtn: {
-    position: "absolute",
-    top: -10,
-    right: -10,
-    backgroundColor: "#ef4444",
-    borderRadius: 15,
-    padding: 4,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 3,
-    elevation: 3,
-  },
-
-  // Bottom Bar
-  bottomBar: {
-    position: "absolute",
-    bottom: 0,
-    left: 0,
-    right: 0,
-    padding: 16,
-    paddingBottom: Platform.OS === "ios" ? 30 : 16,
-    backgroundColor: "white",
-    borderTopWidth: 1,
-    borderTopColor: "#f1f5f9",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: -5 },
-    shadowOpacity: 0.08,
-    shadowRadius: 10,
-    elevation: 15,
-  },
-  saveBtnShadow: {
-    shadowColor: "#059669",
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 8,
-    borderRadius: 16,
-  },
-  saveBtn: {
-    padding: 18,
-    borderRadius: 16,
-    flexDirection: "row",
-    justifyContent: "center",
-    alignItems: "center",
-    gap: 12,
-  },
-  saveBtnText: { color: "white", fontSize: 18, fontWeight: "800", letterSpacing: 0.5 },
+  // ดูรูปใหญ่
+  viewer: { flex: 1, backgroundColor: "rgba(0,0,0,0.95)", justifyContent: "center", alignItems: "center", paddingHorizontal: 12 },
+  viewerClose: { position: "absolute", top: Platform.OS === "ios" ? 56 : 32, right: 16, zIndex: 2, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: "rgba(255,255,255,0.4)" },
+  viewerCloseText: { color: "#fff", fontWeight: "700", fontSize: 15 },
+  viewerImg: { width: "100%", height: "70%" },
+  viewerCap: { color: "#e2e8f0", fontSize: 13.5, textAlign: "center", marginTop: 12 },
+  viewerNav: { flexDirection: "row", gap: 12, marginTop: 14 },
+  viewerBtn: { paddingHorizontal: 22, paddingVertical: 10, borderRadius: 999, backgroundColor: "rgba(255,255,255,0.14)", borderWidth: 1, borderColor: "rgba(255,255,255,0.3)" },
+  viewerBtnText: { color: "#fff", fontWeight: "700" },
 });
