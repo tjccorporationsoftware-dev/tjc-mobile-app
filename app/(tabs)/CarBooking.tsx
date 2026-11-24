@@ -5,7 +5,7 @@ import DateTimePicker, {
 import axios from "axios";
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
-import { useFocusEffect } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import React, {
   useCallback,
   useEffect,
@@ -41,6 +41,8 @@ import { Calendar, LocaleConfig } from "react-native-calendars";
 
 import {
   CalendarPickerModal,
+  DateField,
+  TimeField,
   formatShortThaiDate,
   formatShortThaiDateTime,
 } from "../../components/DateTimeField";
@@ -127,6 +129,40 @@ interface CarEntry {
   wheelId: number | string | null; // คนขับ — ต้องเป็นผู้ใช้รถ หรือหนึ่งในผู้ร่วมเดินทาง
   planFiles: PlanFile[];
 }
+
+// คำขอจองรถจากหน้าเช็คของส่ง (get_booking_data.car_requests · เห็นเฉพาะคนมีสิทธิ์จองให้คนอื่น)
+// คลังเลือกรถ → จัดส่งใส่เวลาคืนรถแล้วกด "จองให้" (request_book) หรือ "ไม่จอง" (request_dismiss) — เหมือนหน้าเว็บ CarBooking.php
+interface CarRequest {
+  id: number;
+  title: string;
+  car_label: string;
+  driver_name: string;
+  helpers: string;
+  start_date: string; // YYYY-MM-DD HH:MM:SS
+  end_date: string; // เวลาคืนรถตามคำขอ (ค่าเริ่มของช่องคืนรถ)
+  span: string;
+  destination: string;
+  requester: string;
+  requested_at: string;
+  busy_hard: string[]; // รถไม่ว่าง (พนักงานจอง/แจ้งซ่อม)
+  busy_soft: string[]; // มีงานขนส่งช่วงเดียวกัน (ฝากงานได้)
+}
+
+// ใบจองอัตโนมัติจากตารางงานขนส่ง/หน้าเช็คของส่ง: ยกเลิกเองไม่ได้ (ไปแก้ที่ต้นทาง) · คืนรถได้ · ไม่ต้องมีแผนงาน
+// เซิร์ฟเวอร์ส่ง auto_source มา · เซิร์ฟเวอร์รุ่นเก่ามีแค่ auto_ref ก็อ่านเองได้
+const autoSourceOf = (b: any): { label: string; route: string } | null => {
+  if (b?.auto_source?.label) return b.auto_source;
+  const ref = String(b?.auto_ref ?? "");
+  const sic = ref.match(/^sic:(\d+):/);
+  if (sic)
+    return {
+      label: "จองอัตโนมัติจากหน้าเช็คของส่ง",
+      route: `/site_item_check?project_id=${sic[1]}`,
+    };
+  if (ref.startsWith("fm_job:"))
+    return { label: "จองอัตโนมัติจากตารางงานขนส่ง", route: "/fm_jobs" };
+  return null;
+};
 
 // นับวันปฏิทินรวมหัวท้าย (29→31 = 3 วัน) — ต้องตรงกับ CarManager::tripDays() ฝั่ง PHP
 const tripDaysBetween = (start: Date | string, end: Date | string) => {
@@ -404,6 +440,7 @@ const CustomAlertModal = ({
 
 export default function CarBookingScreen() {
   const { user } = useAuth();
+  const router = useRouter();
   const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const colorScheme = useColorScheme();
 
@@ -459,6 +496,11 @@ export default function CarBookingScreen() {
 
   // 👥 โหมดจองให้ตัวเอง + คนอื่น
   const [canBookForOthers, setCanBookForOthers] = useState(false);
+  // คำขอจองรถจากหน้าเช็คของส่ง + เวลาคืนรถที่จัดส่งกรอก (ต่อคำขอ · d = YYYY-MM-DD, t = HH:mm)
+  const [carRequests, setCarRequests] = useState<CarRequest[]>([]);
+  const [reqReturn, setReqReturn] = useState<
+    Record<number, { d: string; t: string }>
+  >({});
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [bookingMode, setBookingMode] = useState<"self" | "group">("self");
   const [carEntries, setCarEntries] = useState<Record<number, CarEntry>>({});
@@ -932,6 +974,21 @@ export default function CarBookingScreen() {
         // สิทธิ์ + รายชื่อพนักงาน มาใหม่ทุกครั้งที่โหลดหน้า
         // → แอดมินแก้สิทธิ์ใน ManagePermissions แล้วเห็นผลทันทีแค่ pull-to-refresh
         setCanBookForOthers(data.can_book_for_others === true);
+        const reqs: CarRequest[] = Array.isArray(data.car_requests)
+          ? data.car_requests
+          : [];
+        setCarRequests(reqs);
+        // ช่องคืนรถ: คำขอใหม่ใช้เวลาตามคำขอ · คำขอเดิมคงค่าที่กรอกค้างไว้ (ดึงรีเฟรชไม่ล้าง)
+        setReqReturn((prev) => {
+          const next: Record<number, { d: string; t: string }> = {};
+          reqs.forEach((r) => {
+            next[r.id] = prev[r.id] ?? {
+              d: String(r.end_date).slice(0, 10),
+              t: String(r.end_date).slice(11, 16),
+            };
+          });
+          return next;
+        });
         setEmployees(Array.isArray(data.employees) ? data.employees : []);
         // กติกาจำนวนผู้ร่วมเดินทาง ให้เซิร์ฟเวอร์เป็นคนกำหนด
         if (Number(data.max_passengers) > 0)
@@ -1399,6 +1456,88 @@ export default function CarBookingScreen() {
       setLoading(false);
     }
   };
+
+  // --- คำขอจองรถจากหน้าเช็คของส่ง: จองให้ (ต้องใส่เวลาคืนรถ หลังเวลาเริ่ม) / ไม่จอง ---
+  const postRequest = async (fields: Record<string, string>) => {
+    const form = new FormData();
+    Object.entries({ ...fields, user_id: String(user?.id ?? "") }).forEach(
+      ([k, v]) => form.append(k, v),
+    );
+    const { data } = await axios.post(
+      `${API_BASE}/api_carboooking_mobile.php`,
+      form,
+      { headers: { "Content-Type": "multipart/form-data" } },
+    );
+    return data;
+  };
+
+  const bookRequest = async (r: CarRequest) => {
+    const v = reqReturn[r.id];
+    if (!v?.d || !v?.t) {
+      showAlert("warning", "ใส่เวลาคืนรถก่อน", "เลือกวันและเวลาคืนรถ");
+      return;
+    }
+    const endAt = `${v.d} ${v.t}`;
+    if (endAt <= String(r.start_date).slice(0, 16)) {
+      showAlert(
+        "warning",
+        "เวลาคืนรถไม่ถูกต้อง",
+        `ต้องหลังเวลาเริ่ม (${formatShortThaiDateTime(r.start_date)})`,
+      );
+      return;
+    }
+    try {
+      setLoading(true);
+      const data = await postRequest({
+        action: "request_book",
+        request_id: String(r.id),
+        end_at: endAt,
+      });
+      if (data?.status === "success")
+        showAlert("success", "จองรถให้แล้ว", data.message, false, fetchData);
+      else
+        showAlert(
+          "warning",
+          "ยังไม่ได้จอง",
+          data?.message || "จองไม่สำเร็จ",
+          false,
+          fetchData,
+        );
+    } catch {
+      showAlert("error", "ข้อผิดพลาด", "จองไม่สำเร็จ กรุณาลองใหม่");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const dismissRequest = (r: CarRequest) =>
+    showAlert(
+      "question",
+      "ไม่จองรถตามคำขอนี้?",
+      "คำขอจะถูกปิด ถ้าคลังเปลี่ยนรถหรือเวลาจะส่งคำขอใหม่มาเอง",
+      true,
+      async () => {
+        try {
+          setLoading(true);
+          const data = await postRequest({
+            action: "request_dismiss",
+            request_id: String(r.id),
+          });
+          showAlert(
+            data?.status === "success" ? "success" : "warning",
+            data?.status === "success" ? "ปิดคำขอแล้ว" : "แจ้งเตือน",
+            data?.message || "ปิดคำขอไม่สำเร็จ",
+            false,
+            fetchData,
+          );
+        } catch {
+          showAlert("error", "ข้อผิดพลาด", "ปิดคำขอไม่สำเร็จ กรุณาลองใหม่");
+        } finally {
+          setLoading(false);
+        }
+      },
+    );
+
   const submitReturnCar = async () => {
     try {
       setLoading(true);
@@ -2460,6 +2599,103 @@ export default function CarBookingScreen() {
     );
   };
 
+  // --- คำขอจองรถจากหน้าเช็คของส่ง (เหมือนหน้าเว็บ CarBooking.php#carRequests) ---
+  const renderCarRequests = () => {
+    if (!canBookForOthers || carRequests.length === 0) return null;
+    return (
+      <View style={{ marginBottom: 20 }}>
+        <View style={themeStyles.headerTitleRow}>
+          <Text style={[themeStyles.sectionTitle, { marginLeft: 0 }]}>
+            คำขอจองรถจากหน้าเช็คของส่ง ({carRequests.length})
+          </Text>
+        </View>
+        <Text style={themeStyles.reqHint}>
+          ใส่เวลาคืนรถ แล้วกด "จองให้" ระบบจองให้คนขับ (ผู้จองแทน = คุณ) ·
+          ไม่ใช้รถคันนี้กด "ไม่จอง"
+        </Text>
+        {carRequests.map((r) => {
+          const v = reqReturn[r.id] ?? { d: "", t: "" };
+          const setV = (patch: Partial<{ d: string; t: string }>) =>
+            setReqReturn((prev) => ({
+              ...prev,
+              [r.id]: { ...(prev[r.id] ?? v), ...patch },
+            }));
+          const startDay = new Date(
+            Number(r.start_date.slice(0, 4)),
+            Number(r.start_date.slice(5, 7)) - 1,
+            Number(r.start_date.slice(8, 10)),
+          );
+          return (
+            <View key={r.id} style={themeStyles.reqCard}>
+              <Text style={themeStyles.reqTitle}>{r.title}</Text>
+              <Text style={themeStyles.reqLine}>
+                รถ: <Text style={{ fontWeight: "bold" }}>{r.car_label}</Text>
+              </Text>
+              <Text style={themeStyles.reqLine}>
+                คนขับ: {r.driver_name || "-"}
+                {r.helpers ? ` · ผู้ช่วย: ${r.helpers}` : ""}
+              </Text>
+              <Text style={themeStyles.reqLine}>
+                วันเวลา: <Text style={{ fontWeight: "bold" }}>{r.span}</Text>
+                {r.destination ? ` · ปลายทาง ${r.destination}` : ""}
+              </Text>
+              <Text style={[themeStyles.reqLine, { color: themeColors.subText }]}>
+                ขอโดย {r.requester || "-"} ·{" "}
+                {formatShortThaiDateTime(r.requested_at)}
+              </Text>
+              {r.busy_hard.length > 0 ? (
+                <Text style={[themeStyles.reqLine, themeStyles.reqBusyHard]}>
+                  รถไม่ว่าง: {r.busy_hard.join(" · ")}
+                </Text>
+              ) : r.busy_soft.length > 0 ? (
+                <Text style={[themeStyles.reqLine, themeStyles.reqBusySoft]}>
+                  มีงานช่วงเดียวกัน (ฝากงานได้): {r.busy_soft.join(" · ")}
+                </Text>
+              ) : (
+                <Text style={[themeStyles.reqLine, themeStyles.reqFree]}>
+                  รถว่างช่วงนี้
+                </Text>
+              )}
+              <Text style={themeStyles.reqLabel}>คืนรถ</Text>
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                <View style={{ flex: 1 }}>
+                  <DateField
+                    value={v.d}
+                    onChange={(d) => setV({ d })}
+                    minimumDate={startDay}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <TimeField value={v.t} onChange={(t) => setV({ t })} />
+                </View>
+              </View>
+              <View style={{ flexDirection: "row", gap: 10, marginTop: 12 }}>
+                <TouchableOpacity
+                  style={[themeStyles.reqBtn, { flex: 1, backgroundColor: "#10b981" }]}
+                  onPress={() => bookRequest(r)}
+                  activeOpacity={0.8}
+                >
+                  <Text style={themeStyles.reqBtnText}>จองให้</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[themeStyles.reqBtn, themeStyles.reqBtnOutline]}
+                  onPress={() => dismissRequest(r)}
+                  activeOpacity={0.8}
+                >
+                  <Text
+                    style={[themeStyles.reqBtnText, { color: themeColors.subText }]}
+                  >
+                    ไม่จอง
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          );
+        })}
+      </View>
+    );
+  };
+
   const renderActiveBookings = () => {
     if (myBookings.length === 0) return null;
     return (
@@ -2485,6 +2721,8 @@ export default function CarBookingScreen() {
             String(b.user_id) === myId &&
             !!b.booked_by &&
             String(b.booked_by) !== myId;
+          // ใบจองอัตโนมัติ (ตารางงานขนส่ง/หน้าเช็คของส่ง): ไม่มีปุ่มยกเลิก ไปแก้ที่ต้นทาง · ไม่ต้องมีไฟล์แผนงาน
+          const auto = autoSourceOf(b);
 
           return (
             <View key={i} style={themeStyles.activeCard}>
@@ -2541,6 +2779,11 @@ export default function CarBookingScreen() {
                     </Text>
                   </View>
                 )}
+                {auto && (
+                  <View style={themeStyles.autoBadge}>
+                    <Text style={themeStyles.autoBadgeText}>{auto.label}</Text>
+                  </View>
+                )}
 
                 <Text style={{ color: themeColors.subText }}>
                   เริ่ม: {formatShortThaiDateTime(b.start_date)}
@@ -2576,6 +2819,17 @@ export default function CarBookingScreen() {
                     {b.passengers.map((p: any) => p.fullname).join(", ")}
                   </Text>
                 )}
+                {/* ใบอัตโนมัติ: คนรถจากงาน (ผู้ช่วย) อยู่ใน passenger_list */}
+                {auto &&
+                  !(Array.isArray(b.passengers) && b.passengers.length > 0) &&
+                  !!String(b.passenger_list ?? "").trim() && (
+                    <Text
+                      style={{ color: themeColors.subText, fontSize: 12 }}
+                      numberOfLines={2}
+                    >
+                      คนรถ: {String(b.passenger_list).trim()}
+                    </Text>
+                  )}
                 {Array.isArray(b.plan_files) && b.plan_files.length > 0
                   ? b.plan_files.map((f: any) => (
                       <TouchableOpacity
@@ -2595,7 +2849,8 @@ export default function CarBookingScreen() {
                         </Text>
                       </TouchableOpacity>
                     ))
-                  : (b.trip_days ??
+                  : !auto &&
+                    (b.trip_days ??
                       tripDaysBetween(b.start_date, b.end_date)) >
                       PLAN_REQUIRED_OVER_DAYS && (
                       <Text
@@ -2629,7 +2884,37 @@ export default function CarBookingScreen() {
                       </Text>
                     </TouchableOpacity>
                   )}
-                  {(b.status === "pending" || b.status === "approved") && (
+                  {auto && (
+                    <TouchableOpacity
+                      style={[
+                        themeStyles.returnBtn,
+                        {
+                          marginTop: 0,
+                          flex: 1,
+                          padding: 12,
+                          backgroundColor: "transparent",
+                          borderWidth: 1,
+                          borderColor: "#2563eb",
+                          shadowOpacity: 0,
+                          elevation: 0,
+                        },
+                      ]}
+                      onPress={() => router.push(auto.route as never)}
+                    >
+                      <Text
+                        style={[
+                          themeStyles.returnBtnText,
+                          { fontSize: 14, color: "#2563eb" },
+                        ]}
+                      >
+                        {auto.route.startsWith("/fm_jobs")
+                          ? "แก้ไข/ยกเลิกที่ตารางงานขนส่ง"
+                          : "แก้ไข/ยกเลิกที่หน้าเช็คของส่ง"}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  {!auto &&
+                    (b.status === "pending" || b.status === "approved") && (
                     <TouchableOpacity
                       style={[
                         themeStyles.returnBtn,
@@ -3353,6 +3638,7 @@ export default function CarBookingScreen() {
           contentContainerStyle={{ padding: 15, paddingBottom: 100 }}
           style={{ backgroundColor: themeColors.bg }}
         >
+          {renderCarRequests()}
           {renderActiveBookings()}
           <View>
             <View style={themeStyles.headerTitleRow}>
@@ -4563,6 +4849,67 @@ const getStyles = (isDark: boolean) => {
       fontWeight: "bold",
       color: isDark ? "#93c5fd" : "#1e40af",
     },
+    // ใบจองอัตโนมัติ (ตารางงานขนส่ง/หน้าเช็คของส่ง)
+    autoBadge: {
+      alignSelf: "center",
+      backgroundColor: isDark ? "rgba(14, 165, 233, 0.15)" : "#e0f2fe",
+      borderWidth: 1,
+      borderColor: isDark ? "#0369a1" : "#7dd3fc",
+      borderRadius: 20,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      marginBottom: 10,
+    },
+    autoBadgeText: {
+      fontSize: 11,
+      fontWeight: "bold",
+      color: isDark ? "#7dd3fc" : "#075985",
+    },
+    // คำขอจองรถจากหน้าเช็คของส่ง
+    reqHint: {
+      fontSize: 12,
+      color: colors.subText,
+      marginBottom: 10,
+      paddingHorizontal: 5,
+    },
+    reqCard: {
+      backgroundColor: colors.card,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 15,
+      marginBottom: 12,
+    },
+    reqTitle: {
+      fontSize: 15,
+      fontWeight: "bold",
+      color: colors.text,
+      marginBottom: 6,
+    },
+    reqLine: { fontSize: 13, color: colors.text, marginBottom: 3 },
+    reqBusyHard: { color: "#ef4444", fontWeight: "bold" },
+    reqBusySoft: { color: isDark ? "#fbbf24" : "#b45309" },
+    reqFree: { color: isDark ? "#34d399" : "#059669" },
+    reqLabel: {
+      fontSize: 13,
+      fontWeight: "bold",
+      color: colors.text,
+      marginTop: 8,
+      marginBottom: 5,
+    },
+    reqBtn: {
+      paddingVertical: 12,
+      paddingHorizontal: 18,
+      borderRadius: 12,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    reqBtnOutline: {
+      backgroundColor: "transparent",
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    reqBtnText: { color: "#fff", fontSize: 14, fontWeight: "bold" },
     activeCard: {
       backgroundColor: colors.card,
       borderRadius: 20,
