@@ -117,8 +117,27 @@ const parseDateTime = (s?: string | null): Date | null => {
 
 const dateKeyOf = (s?: string | null) => (s ? String(s).substring(0, 10) : "");
 
-const formatTime = (s?: string | null) =>
-  s ? String(s).substring(11, 16) : "--:--";
+// ยังไม่รู้เวลา = เก็บ 00:00:00 ของวันนั้น (เหมือนเว็บ 24 พ.ย. 69) แสดง "ไม่ระบุเวลา"
+const NO_TIME = "00:00:00";
+const hasTime = (s?: string | null) => !!s && String(s).length >= 16 && String(s).substring(11, 16) !== "00:00";
+const formatTime = (s?: string | null) => (hasTime(s) ? String(s).substring(11, 16) + " น." : "ไม่ระบุเวลา");
+const formatStart = (s?: string | null) =>
+  !s || hasTime(s) ? formatShortThaiDateTime(s) : `${formatShortThaiDate(String(s).slice(0, 10))} ไม่ระบุเวลา`;
+
+// จุดรับของ (เหมือนเว็บ 25 พ.ย. 69 · includes/fm_pickup.php): รับที่คลัง / รับที่อื่น · งานก่อนมีปุ่มดูจากข้อความ (ว่าง/ขีด/มีคำว่าคลัง = รับที่คลัง)
+type Pickup = "warehouse" | "other";
+const pickupOf = (job: { pickup_kind?: string | null; origin?: string | null }): Pickup => {
+  const kind = String(job.pickup_kind || "").trim();
+  if (kind) return kind === "other" ? "other" : "warehouse";
+  const text = String(job.origin || "").trim();
+  return !text || text === "-" || text.includes("คลัง") ? "warehouse" : "other";
+};
+// ข้อความคลังที่งานเดิมพิมพ์ไว้เอง: บริษัทเดิม = คงข้อความเดิม (เหมือน pickupKept ของเว็บ)
+const keptWarehouse = (job?: Job | null): { text: string; company: number | null } => {
+  const text = String(job?.origin || "").trim();
+  if (!job || pickupOf(job) === "other" || !text || text === "-") return { text: "", company: null };
+  return { text, company: job.company_id ? Number(job.company_id) : null };
+};
 
 // ------------------------------------------------------------------
 // รูปหลักฐาน (เก็บหลายรูปคั่นด้วย , ใน jobs.proof_image)
@@ -173,6 +192,8 @@ interface Vehicle {
 interface Company {
   id: number;
   label: string;
+  name?: string;
+  short?: string;
 }
 // รถไม่ว่างช่วงงานนี้ (api_fm.php car_availability · includes/fm_car_booking.php fcb_busy_cars) — เหมือนฟอร์มเว็บ fm_job_form
 //   manual = พนักงานทั่วไปจองในหน้าจองรถ → แดง เลือกไม่ได้ · repair = แจ้งซ่อม → แดง เลือกได้
@@ -233,6 +254,7 @@ interface Job {
   job_desc?: string;
   note?: string;
   origin?: string;
+  pickup_kind?: string | null; // warehouse รับที่คลัง · other รับที่อื่น · ว่าง = ดูจากข้อความ
   destination?: string;
   gps_link?: string;
   gps_link_dest?: string;
@@ -287,7 +309,8 @@ interface JobForm {
   customer_phone: string;
   customer_phone2: string;
   job_desc: string;
-  origin: string;
+  pickup: Pickup;
+  origin: string; // จุดรับของเมื่อรับที่อื่น (รับที่คลัง = ข้อความคลังตามบริษัท · warehouseText)
   destination: string;
   gps_link: string;
   gps_link_dest: string;
@@ -322,6 +345,7 @@ const emptyForm = (): JobForm => ({
   customer_phone: "",
   customer_phone2: "",
   job_desc: "",
+  pickup: "warehouse",
   origin: "",
   destination: "",
   gps_link: "",
@@ -414,6 +438,9 @@ export default function FmJobs() {
   const [form, setForm] = useState<JobForm>(emptyForm());
   const [extras, setExtras] = useState<ExtraCar[]>([]);
   const [saving, setSaving] = useState(false);
+  // รถของเที่ยวตอนเปิดฟอร์มแก้ (cars_same / trip_loaded) · ข้อความคลังของงานเดิม (keptWarehouse)
+  const loadedTrip = useRef<Job[]>([]);
+  const pickupKept = useRef<{ text: string; company: number | null }>({ text: "", company: null });
   const [projectEdit, setProjectEdit] = useState<boolean | null>(null); // true ผูกอยู่ / false งานเก่าไม่ผูก / null งานใหม่
   const [siteYear, setSiteYear] = useState(new Date().getFullYear() + 543);
   const [siteText, setSiteText] = useState("");
@@ -769,6 +796,13 @@ export default function FmJobs() {
     return list;
   }, [drivers, activeDriverId]);
 
+  // ข้อความจุดรับของเมื่อรับที่คลัง: งานเดิมที่พิมพ์ไว้เอง (บริษัทเดิม) คงไว้ · นอกนั้น "คลัง <บริษัท>" · ยังไม่เลือกบริษัท = ว่าง (เซิร์ฟเวอร์ใส่ให้)
+  const warehouseText = (companyId: number | null) => {
+    if (pickupKept.current.text && pickupKept.current.company === companyId) return pickupKept.current.text;
+    const c = companies.find((x) => x.id == companyId);
+    const name = c ? String(c.short || c.name || "").trim() : "";
+    return name ? "คลัง " + name : "";
+  };
   const companyLabel = (id?: number | null) => companies.find((c) => c.id == id)?.label || "";
 
   // ----------------------------------------------------------------
@@ -809,6 +843,8 @@ export default function FmJobs() {
     Object.assign(f, { driver_id: driverId }, vehicleDefaults(driverId));
     setForm(f);
     setExtras([]);
+    loadedTrip.current = [];
+    pickupKept.current = keptWarehouse(null);
     setProjectEdit(null);
     setSiteText("");
     setCopyText("");
@@ -820,12 +856,14 @@ export default function FmJobs() {
 
   const openEditJob = (job: Job) => {
     const linked = !!(job.project_id && job.project_code);
+    loadedTrip.current = [job, ...tripMates(job)];
+    pickupKept.current = keptWarehouse(job);
     setForm({
       ...emptyForm(),
       id: job.id,
       project_id: linked ? Number(job.project_id) : null,
       project_label: linked
-        ? `ผูกหน้างาน ${job.project_code}${job.linked_project_name ? " · " + job.linked_project_name : ""} · ขึ้นหน้าแจ้งจัดงานเป็นแพลนจัดส่ง`
+        ? `ผูกหน้างาน ${job.project_code}${job.linked_project_name ? " · " + job.linked_project_name : ""}`
         : NO_PROJECT_TEXT,
       project_tone: linked ? "ok" : "info",
       company_id: job.company_id ? Number(job.company_id) : null,
@@ -834,7 +872,8 @@ export default function FmJobs() {
       customer_phone: job.customer_phone || "",
       customer_phone2: job.customer_phone2 || "",
       job_desc: job.job_desc || "",
-      origin: job.origin || "",
+      pickup: pickupOf(job),
+      origin: pickupOf(job) === "other" ? job.origin || "" : "",
       destination: job.destination || "",
       gps_link: job.gps_link || "",
       gps_link_dest: job.gps_link_dest || "",
@@ -883,7 +922,7 @@ export default function FmJobs() {
       ...f,
       project_id: project ? project.id : null,
       project_label: project
-        ? `ผูกหน้างาน ${project.code}${project.name ? " · " + project.name : ""} · จะขึ้นหน้าแจ้งจัดงานเป็นแพลนจัดส่ง`
+        ? `ผูกหน้างาน ${project.code}${project.name ? " · " + project.name : ""}`
         : note || NO_PROJECT_TEXT,
       project_tone: project ? "ok" : note ? "warn" : "info",
     }));
@@ -998,6 +1037,7 @@ export default function FmJobs() {
 
   const copyJobFrom = (src: Job) => {
     const linked = !!(src.project_id && src.project_code);
+    pickupKept.current = keptWarehouse(src);
     setForm((f) => ({
       ...f,
       company_id: src.company_id ? Number(src.company_id) : null,
@@ -1006,7 +1046,8 @@ export default function FmJobs() {
       customer_phone: src.customer_phone || "",
       customer_phone2: src.customer_phone2 || "",
       job_desc: src.job_desc || "",
-      origin: src.origin || "",
+      pickup: pickupOf(src),
+      origin: pickupOf(src) === "other" ? src.origin || "" : "",
       destination: src.destination || "",
       gps_link: src.gps_link || "",
       gps_link_dest: src.gps_link_dest || "",
@@ -1089,7 +1130,8 @@ export default function FmJobs() {
     if (!form.company_id) return Alert.alert("ข้อมูลไม่ครบ", "กรุณาเลือกบริษัท (เลือกหน้างานแล้วระบบเลือกให้เอง)");
     if (!form.customer_name.trim()) return Alert.alert("ข้อมูลไม่ครบ", "กรุณาระบุชื่อลูกค้า/หน้างาน");
     if (!form.destination.trim()) return Alert.alert("ข้อมูลไม่ครบ", "กรุณาระบุปลายทาง");
-    if (!form.start_time) return Alert.alert("ข้อมูลไม่ครบ", "กรุณาระบุวันเวลาเริ่มงาน");
+    if (form.pickup === "other" && !form.origin.trim()) return Alert.alert("ข้อมูลไม่ครบ", "รับที่อื่น: กรอกจุดรับของก่อนบันทึก");
+    if (!dateKeyOf(form.start_time)) return Alert.alert("ข้อมูลไม่ครบ", "กรุณาระบุวันที่เริ่มงาน");
     if (form.planned_end && form.planned_end.slice(0, 16) <= form.start_time.slice(0, 16))
       return Alert.alert("วันเวลาไม่ถูกต้อง", "วันเวลาสิ้นสุด / คืนรถ ต้องหลังวันเวลาเริ่มงาน");
     if (!form.project_id && projectEdit === true)
@@ -1124,6 +1166,23 @@ export default function FmJobs() {
       if (!ok) return;
     }
 
+    // ใครกรอกรถล่าสุดใช้ของคนนั้น (เหมือนเว็บ 24 พ.ย. 69): คันที่ไม่ได้แก้รถในฟอร์มนี้ เซิร์ฟเวอร์ใช้รถล่าสุด · คันที่คลังเพิ่มหลังเปิดฟอร์มไม่ถือว่าเอาออก
+    const same = (a: any, b: any) => (Number(a) || 0) === (Number(b) || 0);
+    const untouched = (car: { job_id: string; driver_id: string; assistant_id: string; vehicle_id: string; partner_vehicle_text: string }) => {
+      const job = loadedTrip.current.find((j) => String(j.id) === car.job_id);
+      if (!job || !same(job.driver_id, car.driver_id) || !same(job.assistant_id, car.assistant_id)) return false;
+      if (isPartner(driverById(Number(car.driver_id))))
+        return String(job.partner_vehicle_text || "").trim() === car.partner_vehicle_text.trim();
+      return same(job.vehicle_id, car.vehicle_id);
+    };
+    const mainCar = {
+      job_id: form.id ? String(form.id) : "",
+      driver_id: form.driver_id ? String(form.driver_id) : "",
+      assistant_id: form.assistant_id ? String(form.assistant_id) : "",
+      vehicle_id: !isPartner(driverById(form.driver_id)) && form.vehicle_id ? String(form.vehicle_id) : "",
+      partner_vehicle_text: partner.partner_vehicle_text,
+    };
+
     setSaving(true);
     try {
       const data = await postForm("save_job", {
@@ -1135,22 +1194,25 @@ export default function FmJobs() {
         customer_phone: form.customer_phone.trim(),
         customer_phone2: form.customer_phone2.trim(),
         job_desc: form.job_desc.trim(),
-        origin: form.origin.trim(),
+        pickup_kind: form.pickup,
+        origin: form.pickup === "other" ? form.origin.trim() : warehouseText(form.company_id), // รับที่คลัง ว่าง = เซิร์ฟเวอร์ใส่ตามบริษัท
         destination: form.destination.trim(),
         gps_link: form.gps_link.trim(),
         gps_link_dest: form.gps_link_dest.trim(),
         start_time: form.start_time,
         load_date: form.load_date, // ส่งเสมอ (ว่าง = ล้าง) · ไม่ส่ง = เซิร์ฟเวอร์คงค่าเดิม
         planned_end: form.planned_end, // สิ้นสุด / คืนรถ · ส่งเสมอ (ว่าง = ล้าง = 18:00 ของวันเริ่มงาน)
-        driver_id: form.driver_id ? String(form.driver_id) : "",
-        vehicle_id: !isPartner(driverById(form.driver_id)) && form.vehicle_id ? String(form.vehicle_id) : "",
-        assistant_id: form.assistant_id ? String(form.assistant_id) : "",
+        driver_id: mainCar.driver_id,
+        vehicle_id: mainCar.vehicle_id,
+        assistant_id: mainCar.assistant_id,
         ...partner,
         note: form.note.trim(),
         cost: form.cost,
         actual_price: form.actual_price,
         extra_vehicles: extraList.length ? JSON.stringify(extraList) : undefined,
         trip_edit: form.id ? "1" : undefined, // ฟอร์มนี้ส่งรถครบทั้งเที่ยว คันเดิมที่ไม่ส่งมา = เอาออก
+        trip_loaded: form.id ? loadedTrip.current.map((j) => j.id).join(",") : undefined,
+        cars_same: form.id ? [mainCar, ...extraList].filter(untouched).map((c) => c.job_id).join(",") : undefined,
       });
       if (!data?.success) {
         Alert.alert("บันทึกไม่สำเร็จ", data?.message || "เกิดข้อผิดพลาด");
@@ -1165,6 +1227,13 @@ export default function FmJobs() {
       const notes = [
         extra ? `เพิ่มรถอีก ${extra} คันในหน้างานเดียวกันแล้ว` : "",
         removed ? `เอารถออก ${removed} คัน` : "",
+        data.pickup_other
+          ? "รับที่อื่น ไม่ขึ้นแพลนจัดส่ง"
+          : Number(data.round)
+            ? `เชื่อมรอบ ${Number(data.round)} หน้าเช็คของแล้ว`
+            : form.project_id && data.round !== undefined
+              ? "ยังไม่เชื่อมรอบไหน"
+              : "",
         booking.booked ? `จองรถในหน้าจองรถแล้ว ${booking.booked} คัน` : "",
         !form.project_id && siteText.trim() ? "ไม่ผูกหน้างาน ไม่ขึ้นหน้าแจ้งจัดงาน" : "",
       ].filter(Boolean);
@@ -1778,7 +1847,18 @@ export default function FmJobs() {
                       <Text style={{ color: colors.primary, fontWeight: "700" }}>ดึงข้อมูลหน้างาน</Text>
                     )}
                   </TouchableOpacity>
-                  <Note text={form.project_label} color={projTone} bg={projBg} />
+                  <Note
+                    text={
+                      form.project_label +
+                      (form.project_id
+                        ? form.pickup === "other"
+                          ? " · รับที่อื่น ไม่ขึ้นแพลนจัดส่งในหน้าแจ้งจัดงาน"
+                          : " · จะขึ้นหน้าแจ้งจัดงานเป็นแพลนจัดส่ง"
+                        : "")
+                    }
+                    color={projTone}
+                    bg={projBg}
+                  />
                 </Section>
 
                 {/* ลูกค้า */}
@@ -1850,15 +1930,45 @@ export default function FmJobs() {
                       style={inputStyle}
                     />
                   </Field>
-                  <ProvinceField
-                    label="จุดรับของ (ไม่ระบุก็ได้)"
-                    placeholder="เช่น คลังบริษัท, ชื่อร้าน"
-                    value={form.origin}
-                    onChange={(t: string) => setForm((f) => ({ ...f, origin: t }))}
-                    suggestions={provinceSuggestions(form.origin)}
-                    colors={colors}
-                    s={s}
-                  />
+                  {/* จุดรับของ (เหมือนเว็บ 25 พ.ย. 69): รับที่คลัง = ใส่ชื่อคลังให้ · รับที่อื่น = กรอกเอง ไม่ขึ้นแพลนจัดส่ง */}
+                  <Field label="จุดรับของ" colors={colors} s={s}>
+                    <View style={{ flexDirection: "row", gap: 8 }}>
+                      {(["warehouse", "other"] as Pickup[]).map((kind) => {
+                        const on = form.pickup === kind;
+                        return (
+                          <TouchableOpacity
+                            key={kind}
+                            style={[s.pickupBtn, { borderColor: on ? colors.primary : colors.border, backgroundColor: on ? colors.primary : colors.card }]}
+                            onPress={() => setForm((f) => ({ ...f, pickup: kind }))}
+                            accessibilityRole="radio"
+                            accessibilityState={{ checked: on }}
+                          >
+                            <Text style={{ color: on ? "#fff" : colors.text, fontWeight: "700", fontSize: 14 }}>
+                              {kind === "other" ? "รับที่อื่น" : "รับที่คลัง"}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                    <Text style={[s.hint, { color: colors.textSecondary }]}>
+                      {form.pickup === "other"
+                        ? "งานนี้ไม่ขึ้นแพลนจัดส่งในหน้าแจ้งจัดงาน"
+                        : warehouseText(form.company_id)
+                          ? "รับที่ " + warehouseText(form.company_id)
+                          : "เลือกบริษัทแล้วระบบใส่ชื่อคลังให้"}
+                    </Text>
+                  </Field>
+                  {form.pickup === "other" && (
+                    <ProvinceField
+                      label="รับของที่ *"
+                      placeholder="เช่น ชื่อร้าน, จังหวัด"
+                      value={form.origin}
+                      onChange={(t: string) => setForm((f) => ({ ...f, origin: t }))}
+                      suggestions={provinceSuggestions(form.origin)}
+                      colors={colors}
+                      s={s}
+                    />
+                  )}
                   <ProvinceField
                     label="ปลายทาง *"
                     placeholder="ดึงจังหวัดจากข้อมูลลูกค้า"
@@ -1895,12 +2005,13 @@ export default function FmJobs() {
                       <DateField
                         value={dateKeyOf(form.start_time)}
                         onChange={(ymd) =>
-                          setForm((f) => ({ ...f, start_time: `${ymd} ${f.start_time.substring(11, 19) || "00:00:00"}` }))
+                          setForm((f) => ({ ...f, start_time: `${ymd} ${f.start_time.substring(11, 19) || NO_TIME}` }))
                         }
                         style={{ flex: 1 }}
                       />
                       <TimeField
-                        value={form.start_time.substring(11, 16)}
+                        value={hasTime(form.start_time) ? form.start_time.substring(11, 16) : ""}
+                        placeholder="ไม่ระบุเวลา"
                         onChange={(hm) =>
                           setForm((f) => ({
                             ...f,
@@ -1916,6 +2027,17 @@ export default function FmJobs() {
                         <Text style={{ color: "#fff", fontWeight: "700", fontSize: 12 }}>เดี๋ยวนี้</Text>
                       </TouchableOpacity>
                     </View>
+                    {hasTime(form.start_time) ? (
+                      <TouchableOpacity
+                        style={s.noTimeBtn}
+                        onPress={() => setForm((f) => ({ ...f, start_time: `${dateKeyOf(f.start_time)} ${NO_TIME}` }))}
+                        accessibilityRole="button"
+                      >
+                        <Text style={{ color: colors.primary, fontWeight: "700", fontSize: 12 }}>ยังไม่รู้เวลา · เว้นว่างไว้</Text>
+                      </TouchableOpacity>
+                    ) : (
+                      <Text style={[s.hint, { color: colors.textSecondary }]}>ยังไม่รู้เวลา เว้นไว้ได้ · เลือกเวลาทีหลังได้</Text>
+                    )}
                   </Field>
                   {/* สิ้นสุด / คืนรถ (ผู้ใช้สั่ง 21 พ.ย. 69 · ไม่บังคับ) = เวลาคืนรถในใบจองหน้าจองรถ · ใส่วันไม่ใส่เวลา = 18:00 */}
                   <Field label="สิ้นสุด / คืนรถ (ไม่บังคับ)" colors={colors} s={s}>
@@ -2426,7 +2548,7 @@ export default function FmJobs() {
                     {!!gpsFrom && <GpsButton url={gpsFrom} label="GPS จุดรับของ" s={s} />}
                     <DetailLine icon="location-sharp" label="ปลายทาง" value={detailJob.destination} colors={colors} highlight />
                     {!!gpsTo && <GpsButton url={gpsTo} label="GPS ปลายทาง" s={s} />}
-                    <DetailLine icon="time-outline" label="เริ่มงาน" value={formatShortThaiDateTime(detailJob.start_time)} colors={colors} />
+                    <DetailLine icon="time-outline" label="เริ่มงาน" value={formatStart(detailJob.start_time)} colors={colors} />
                     {!!detailJob.planned_end && (
                       <DetailLine icon="time-outline" label="สิ้นสุด / คืนรถ" value={formatShortThaiDateTime(detailJob.planned_end)} colors={colors} />
                     )}
@@ -2792,7 +2914,7 @@ function JobCard({
             <Ionicons name={selected ? "checkbox" : "square-outline"} size={22} color={colors.primary} />
           </TouchableOpacity>
         )}
-        <Text style={[s.jobTime, { color: colors.primary }]}>{formatTime(job.start_time)} น.</Text>
+        <Text style={[s.jobTime, { color: colors.primary }]}>{formatTime(job.start_time)}</Text>
         {!!job.project_code && (
           <View style={[s.siteTag, { backgroundColor: colors.primary + "18" }]}>
             <Text style={{ color: colors.primary, fontSize: 11, fontWeight: "800" }}>หน้างาน {siteNo(job.project_code)}</Text>
@@ -3013,6 +3135,8 @@ const getStyles = (colors: any) =>
       borderBottomColor: colors.border,
     },
     pickCount: { minWidth: 26, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 10, alignItems: "center" },
+    pickupBtn: { flex: 1, borderWidth: 1, borderRadius: 10, paddingVertical: 11, alignItems: "center" },
+    noTimeBtn: { alignSelf: "flex-start", paddingVertical: 8 },
     clearPill: { paddingHorizontal: 10, paddingVertical: 8 },
     selectModeBtn: {
       flexDirection: "row",

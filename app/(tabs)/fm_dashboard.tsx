@@ -53,6 +53,14 @@ const COLORS = {
   },
 };
 
+// เวลาเริ่มงาน · 00:00 = ยังไม่ระบุเวลา (ฟอร์มงานขนส่ง · เหมือนเว็บ)
+const startTimeText = (s?: string | null) => {
+  const t = String(s || "").substring(11, 16);
+  return t && t !== "00:00" ? t + " น." : "ไม่ระบุเวลา";
+};
+const startDateTimeText = (s?: string | null) =>
+  !s ? "-" : String(s).substring(11, 16) === "00:00" ? `${formatShortThaiDate(String(s).slice(0, 10))} ไม่ระบุเวลา` : formatShortThaiDateTime(s);
+
 export default function FmDashboard() {
   const { user } = useAuth();
   const colorScheme = useColorScheme();
@@ -621,7 +629,7 @@ export default function FmDashboard() {
                           { color: colors.textSecondary },
                         ]}
                       >
-                        {(job.start_time || "").substring(11, 16)}
+                        {startTimeText(job.start_time)}
                       </Text>
                     </View>
                     <View style={dynamicStyles.rowInfo}>
@@ -815,7 +823,7 @@ export default function FmDashboard() {
                                   { color: colors.primary },
                                 ]}
                               >
-                                {(job.start_time || "").substring(11, 16)} น.
+                                {startTimeText(job.start_time)}
                               </Text>
 
                               <View
@@ -1034,7 +1042,7 @@ export default function FmDashboard() {
                   <DetailRowFull
                     icon="time-outline"
                     label="เริ่มงาน"
-                    value={formatDateTime(selectedJob.start_time)}
+                    value={startDateTimeText(selectedJob.start_time)}
                     colors={colors}
                   />
                   <DetailRowFull
