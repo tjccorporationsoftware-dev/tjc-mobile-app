@@ -67,7 +67,24 @@ const ROUND_LOCK_TEXT = 'รอบนี้จัดส่งบันทึก�
 // extra_vehicles = รถคันที่ 2 ขึ้นไป (JSON · รอบเดียวหลายคัน = ใบส่งคันละใบ · แอปรองรับ 21 พ.ย. 69 ตามเว็บ)
 const HEAD_KEYS = ['transport', 'driver', 'helper', 'vehicle', 'extra_vehicles', 'receiver', 'organizer', 'deliver_at', 'load_at', 'job_note', 'note'] as const;
 const JOB_NOTE_MAX = 500; // = SIC_JOB_NOTE_MAX
-const EMPTY_TEXT: Record<string, string> = { over: 'ไม่มีรายการเกินแล้ว', todo: 'ไม่มีรายการค้างแล้ว', done: 'ยังไม่มีรายการที่ส่งครบ', all: 'ไม่มีรายการ' };
+const EMPTY_TEXT: Record<string, string> = { over: 'ไม่มีรายการเกินแล้ว', todo: 'ไม่มีรายการค้างแล้ว', packed: 'ไม่มีรายการที่จัดไว้ยังไม่ได้ขึ้น', done: 'ยังไม่มีรายการที่ส่งครบ', all: 'ไม่มีรายการ' };
+const ROUND_EMPTY: Record<string, string> = { over: 'ไม่มีรายการเกินในรอบ ', todo: 'ไม่มีรายการค้างในรอบ ', packed: 'ไม่มีรายการที่จัดไว้ยังไม่ได้ขึ้นในรอบ ', done: 'ยังไม่มีรายการที่ส่งครบรอบ ', all: 'ไม่มีรายการในรอบ ' };
+/** แท็บ: จัด (packed) = จัดแล้วยังไม่ได้ขึ้น / ค้างจัด (เหมือนเว็บ 24-25 พ.ย. 69) */
+type TabKey = 'over' | 'todo' | 'packed' | 'done' | 'all';
+/**
+ * เลือกดูตามรอบ ใช้ได้ทุกแท็บ (เหมือน sicDoneRound ของเว็บ): auto = รอบปัจจุบัน (แท็บครบแล้ว = ทุกรอบ) · all = ทุกรอบ · เลข = รอบนั้น
+ * รอบที่ไม่ใช่รอบที่แสดงอยู่ (roundView.shown) ดูอย่างเดียว แก้ได้ที่ปุ่มแก้ไขในกล่องสถานะจัดงาน
+ */
+type RoundPick = 'auto' | 'all' | number;
+type PackView = 'packed' | 'none';
+type CtxTab = '' | 'todo' | 'done' | 'packed' | 'none' | 'round';
+const CTX_TEXT: Record<Exclude<CtxTab, ''>, string> = {
+  todo: 'รายการหลักครบแล้ว · แสดงคู่กับรายการย่อยที่ยังค้าง',
+  done: 'รายการหลักยังค้าง · แสดงคู่กับรายการย่อยที่ครบแล้ว',
+  packed: 'แสดงคู่กับรายการย่อยที่จัดไว้ยังไม่ได้ขึ้น',
+  none: 'แสดงคู่กับรายการย่อยที่ค้างจัด',
+  round: 'แสดงคู่กับรายการย่อยในรอบนี้',
+};
 const JOB_STATUS_TEXT: Record<string, string> = { waiting: 'รอจัด', packing: 'กำลังจัด', packed: 'รอขึ้น', loading: 'กำลังขึ้นรถ', loaded: 'ขึ้นครบแล้ว' };
 const STOCK_BLOCKED_TEXT: Record<string, string> = { parts: 'ซื้อเป็นชิ้นส่วน เบิกเองที่หน้าโครงการ', split: 'แยกทุนส่วนประกอบ เบิกเองที่หน้าโครงการ' };
 const SHEET_BASIS =
@@ -129,8 +146,14 @@ const SEG_PAD = 3;
 
 // -------------------- Types --------------------
 
-interface Member { id: number; name: string; qty: number; site: number; r: number[]; back: number; done: number; pk: number[]; pd: number; p80: number; stock: number }
-interface Photo { id: number; src: string; thumb: string; by: string; at: string }
+// w = หมวด/หัวข้อที่มา (ปุ่มแยก)
+interface Member { id: number; name: string; qty: number; site: number; r: number[]; back: number; done: number; pk: number[]; pd: number; p80: number; stock: number; w: string }
+/** ยอดจัดค้างที่ยกมาจากรอบก่อนตอนแจ้งจัดงาน {รอบ: {from, i: {รายการ: ยอด}, s: {รายการย่อย: ยอด}}} (includes/site_item_check_carry.php) */
+type CarryMap = Record<string, { from: number; i?: Record<string, number>; s?: Record<string, number> }>;
+const readCarry = (raw: any): CarryMap => (raw && typeof raw === 'object' ? raw : {});
+interface PlanSub { name: string; qty: number; unit: string }
+// from = ตามมากับยอดจัดที่ยกมาจากรอบนี้ (0 = แนบในรอบนี้เอง)
+interface Photo { id: number; src: string; thumb: string; by: string; at: string; from?: number }
 interface PhotoAdd { uri: string; key: string }
 interface PhotoEdit { adds: PhotoAdd[]; dels: number[] }
 interface PhotoCarry { sub: number; round: number; adds: PhotoAdd[] }
@@ -146,15 +169,21 @@ type Head = Record<(typeof HEAD_KEYS)[number], string>;
  * หน้านี้ไม่จองรถเอง = บันทึกแล้วส่งคำขอจองรถให้จัดส่ง · เลือกรถที่ไม่ว่าง = จ่ายงานเพิ่มให้รถคันนั้น ไม่แย่งรถ:
  *   manual = พนักงานทั่วไปจองในหน้าจองรถ → แดง เลือกไม่ได้ · repair = แจ้งซ่อม → แดง · job/sic/crew = ทีมขนส่งใช้รถ → ส้ม ฝากงานได้
  */
-interface BusyItem { kind: string; text: string }
-interface HeadBusy { cars: Record<string, BusyItem[]>; window: { start: string; end: string; text: string } | null }
+interface BusyItem { kind: string; text: string; driver_name?: string; assistant_name?: string }
+// at = '' ตรวจตามวันที่ที่ใส่ · empty ยังไม่ใส่วัน · past วันที่ผ่านมาแล้ว (สองอย่างหลัง = ตรวจเวลาตอนนี้ · เหมือน busyWhen ของเว็บ 24 พ.ย. 69)
+interface HeadBusy { cars: Record<string, BusyItem[]>; window: { start: string; end: string; text: string } | null; at?: '' | 'empty' | 'past' }
+/** ทีมของรถคันนั้น (งานขนส่ง/รอบส่งของ/พนักงานขนส่งจองเอง ที่มีคนขับหรือผู้ช่วย) · ไม่มี = null */
+const crewOf = (items: BusyItem[]) => items.find((it) => !BUSY_HARD.includes(it.kind) && (it.driver_name || it.assistant_name)) || null;
+// ชื่อสั้น: ชื่อเล่นในวงเล็บท้ายชื่อ · ไม่มี = ชื่อเต็ม (เหมือน nickOf ของเว็บ)
+const nickOf = (name: string) => ((name.match(/\(([^()]+)\)\s*$/) || [])[1] || name).trim();
 const BUSY_HARD = ['manual', 'repair'];
 const BUSY_BLOCK = ['manual'];
 const busyHard = (items: BusyItem[]) => items.some((it) => BUSY_HARD.includes(it.kind));
 const busySummary = (items: BusyItem[]) => (busyHard(items) ? 'ไม่ว่าง: ' : 'มีงาน: ') + items[0].text + (items.length > 1 ? ' (+' + (items.length - 1) + ')' : '');
 /** ข้อความใต้ช่องรถของคันที่เลือก (ตรงกับ paintBusyNote ของเว็บ) · level ใช้เลือกสี */
-function busyNoteOf(items: BusyItem[], window: HeadBusy['window']): { level: 'none' | 'free' | 'soft' | 'hard'; text: string } {
-  if (!window) return { level: 'none', text: 'ใส่วันเวลาส่งหรือวันที่ขึ้นของ เพื่อตรวจว่ารถว่างไหม' };
+function busyNoteOf(items: BusyItem[], busy: HeadBusy, pulled: boolean): { level: 'none' | 'free' | 'soft' | 'hard'; text: string } {
+  const window = busy.window;
+  if (!window) return { level: 'none', text: '' }; // ตรวจไม่ได้ = ไม่แสดง
   const of = (kinds: string[]) => items.filter((it) => kinds.includes(it.kind)).map((it) => it.text);
   const blocked = of(BUSY_BLOCK);
   const repair = of(['repair']);
@@ -162,8 +191,16 @@ function busyNoteOf(items: BusyItem[], window: HeadBusy['window']): { level: 'no
   const parts: string[] = [];
   if (blocked.length) parts.push('ไม่ว่าง: ' + blocked.join(' · ') + ' · พนักงานจองใช้อยู่ เลือกคันนี้ไม่ได้');
   if (repair.length) parts.push(repair.join(' · '));
-  if (soft.length) parts.push('ฝากงานไปกับรถคันนี้: ' + soft.join(' · '));
-  if (!parts.length) return { level: 'free', text: 'ว่าง ' + window.text + ' · บันทึกแล้วส่งคำขอจองรถให้จัดส่ง' };
+  const crew = crewOf(items);
+  if (soft.length)
+    parts.push(
+      'ฝากงานไปกับรถคันนี้: ' + soft.join(' · ') + (crew ? ' · ทีม ' + [crew.driver_name, crew.assistant_name].filter(Boolean).map((n) => nickOf(String(n))).join(' / ') : '') + (pulled ? ' · ดึงคนขับ/ผู้ช่วยมาให้แล้ว' : '')
+    );
+  if (!parts.length)
+    return {
+      level: 'free',
+      text: 'ว่าง ' + window.text + ' · ' + (busy.at === 'empty' ? 'ใส่วันเวลาส่งเพื่อจองรถ' : busy.at === 'past' ? 'วันที่ที่ใส่ผ่านมาแล้ว ตรวจเวลาตอนนี้แทน' : 'บันทึกแล้วส่งคำขอจองรถให้จัดส่ง'),
+    };
   return { level: blocked.length || repair.length ? 'hard' : 'soft', text: parts.join(' · ') };
 }
 interface Conflict { key: string; round: number; text: string; useTheirs: () => void; still: () => boolean }
@@ -264,6 +301,9 @@ interface Row extends TrBase {
   members: Member[];
   stock: StockInfo | null;
   back: [number, string, number][];
+  sup: number; // ยืนยันส่งหน้างานแล้ว (หน้ายืนยันส่งหน้างาน · ตัดค้าง ไม่อยู่ในช่องขึ้น) = "ส่งหน้างานแล้ว N" ในหมายเหตุ
+  planSubs: PlanSub[]; // รายการย่อยตามแผน (ใบทำทุน/แก้ที่หน้างาน) · ปุ่มดึงรายการย่อย
+  memEdits: Record<number, string>; // ชื่อที่แก้ทีละรายการในบรรทัดที่รวมกัน (ปุ่มแยก) ยังไม่บันทึก {รายการ: ชื่อ}
   acks: Ack[]; // ของขาดจากหน้างาน: รอรับทราบ / รับทราบแล้ว (หมายเหตุใต้รายการ)
   doneText: string;
   marks: any;
@@ -312,8 +352,9 @@ interface Changes {
   live_clear: string[];
   confirm: number;
 }
-// ctx = รายการหลักที่ขึ้นมาเพื่อพารายการย่อยมา (ตัวเองไม่ได้อยู่แท็บนี้) → การ์ดจาง + ป้ายบอก (is-ctx-todo / is-ctx-done หน้าเว็บ)
-type ListItem = { type: 'sec'; sec: string; key: string } | { type: 'row'; row: Row; key: string; ctx: '' | 'todo' | 'done' } | { type: 'sub'; sub: Sub; key: string }
+// ctx = รายการหลักที่ขึ้นมาเพื่อพารายการย่อยมา (ตัวเองไม่ได้อยู่แท็บ/รอบนี้) → การ์ดจาง + ป้ายบอก (is-ctx-* หน้าเว็บ)
+// beside = รายการย่อยที่ครบแล้วใต้รายการหลักที่ยังค้าง (แท็บค้าง · เว็บ 20 พ.ย. 69 กันพลาด) → จาง + ป้ายครบแล้ว
+type ListItem = { type: 'sec'; sec: string; key: string } | { type: 'row'; row: Row; key: string; ctx: CtxTab } | { type: 'sub'; sub: Sub; key: string; beside: boolean }
   | { type: 'goneHead'; key: string } | { type: 'gone'; gone: GoneRow; key: string };
 /** แถว "ลบรายการแล้ว" (จัด/ขึ้นแล้วรายการถูกลบ · includes/site_item_check_gone.php · page.gone / gone_clear · เว็บ 18 พ.ย. 69) */
 // reason: deleted = ลบรายการ · cancel = ยกเลิกรายการ (เว็บ 23 พ.ย. 69 · helpers/project_item_cancel.php)
@@ -358,7 +399,7 @@ const mergedDone = (members: Member[], key: 'done' | 'pd' = 'done') => (members.
 
 function thaiDateTime(value: string) {
   const m = String(value).match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);
-  return m ? m[3] + '/' + m[2] + '/' + (Number(m[1]) + 543) + (m[4] ? ' ' + m[4] + ':' + m[5] : '') : '';
+  return m ? m[3] + '/' + m[2] + '/' + (Number(m[1]) + 543) + (m[4] && m[4] + m[5] !== '0000' ? ' ' + m[4] + ':' + m[5] : '') : ''; // 00:00 = ยังไม่ระบุเวลา (ฟอร์มงานขนส่ง)
 }
 // วันเวลาสั้น 09/11/69 14:05 (พ.ศ. 2 หลัก)
 function shortDateTime(value: string) {
@@ -510,6 +551,8 @@ const qtyOf = (tr: Tr, round: number) => Number(normQty(tr.load[round - 1])) || 
 const packOf = (tr: Tr, round: number) => Number(normQty(tr.pack[round - 1])) || 0;
 const returnsOf = (tr: Tr): [number, string, number][] => (tr.isSub ? [] : tr.back);
 const backQty = (tr: Tr) => returnsOf(tr).reduce((t, e) => t + e[2], 0);
+// จำนวนติดลบ = ยืนยันที่หน้ายืนยันส่งหน้างานแล้ว (ตัดค้าง ไม่อยู่ในช่องขึ้น) บอกเป็น "ส่งหน้างานแล้ว N" (row.sup) ไม่ใช่ของตีกลับ
+const realBacks = (list: [number, string, number][]) => list.filter((e) => e[2] > 0);
 // ยอดที่ถึงหน้างาน: ของตีกลับนับกลับเข้ายอดค้าง
 const sentQty = (tr: Tr) => ROUNDS.reduce((t, r) => t + qtyOf(tr, r), 0) - backQty(tr);
 /**
@@ -550,7 +593,18 @@ const isDone = (row: Row) => doneAt(row) > 0;
  */
 const countedSubs = (row: Row) => row.subs.filter((sub) => !!sub.saved && num(sub.saved.qty) > 0);
 const subLeft = (row: Row) => countedSubs(row).some((sub) => !doneAt(sub));
-const subDoneAny = (row: Row) => countedSubs(row).some((sub) => doneAt(sub) > 0);
+/**
+ * แท็บจัด (เหมือน packWaiting / packNone ของเว็บ) ค่าที่บันทึกแล้ว เฉพาะรายการที่ยังค้าง
+ *   จัดแล้ว = ยอดจัดมากกว่ายอดขึ้น · รอบ 0 = สะสมทุกรอบ (ขึ้นในรอบหลังหักของที่จัดไว้รอบก่อน) · ค้างจัด = ยังไม่มีจัด/ขึ้นในรอบไหนเลย
+ */
+const packLeftIn = (tr: Tr, round: number) => round2(num(savedPackOf(tr, round - 1)) - num(savedLoadOf(tr, round - 1)));
+const packWaiting = (tr: Tr, round: number) => {
+  if (doneAt(tr)) return false;
+  if (round > 0) return packLeftIn(tr, round) > 0.005;
+  return ROUNDS.reduce((left, r) => Math.max(round2(left + packLeftIn(tr, r)), 0), 0) > 0.005;
+};
+const packNone = (tr: Tr) => !doneAt(tr) && ROUNDS.every((r) => num(savedPackOf(tr, r - 1)) <= 0 && num(savedLoadOf(tr, r - 1)) <= 0);
+const packHit = (tr: Tr, view: PackView, round: number) => (view === 'none' ? packNone(tr) : packWaiting(tr, round));
 /**
  * เกินจำนวน (เหมือน overOf ในเว็บ · ค่าที่บันทึกแล้ว · แท็บเกินเว็บ 18 พ.ย. 69): ยอดจัด/ขึ้นรวม − ตีกลับ/รับคืน − จำนวนเต็ม (ไม่ใช่ 80%)
  * แท็บเกิน = รายการหลัก/ย่อยที่เกิน (ใน ปร. + นอก ปร.) + แถวลบรายการแล้ว · ไม่มี = ไม่มีแท็บ
@@ -653,6 +707,7 @@ class Board {
   returns: ReturnsState = readReturns(null); // รับของคืนจากหน้างาน (page / sync / ผลปุ่ม)
   gone: GoneRow[] = []; // แถวลบรายการแล้ว (page.gone · กดรับทราบ = gone_clear)
   shorts: ShortItem[] = []; // ของขาดจากหน้างานที่รอรับทราบ (page / sync / ผลปุ่มรับทราบ)
+  carry: CarryMap = {}; // ยอดจัดค้างที่ยกมาจากรอบก่อน (page / sync)
 
   constructor(page: any, hooks: Hooks) {
     this.hooks = hooks;
@@ -680,6 +735,7 @@ class Board {
     this.returns = readReturns(page.returns);
     this.shorts = readShorts(page.shorts);
     this.gone = readGone(page.gone);
+    this.carry = readCarry(page.carry);
     this.myPackTouched.clear();
     ROUNDS = roundsOf(page.rounds); // รอบที่มี (รอบ 4 ขึ้นไปเพิ่มเอง)
     this.rounds = {};
@@ -717,7 +773,7 @@ class Board {
       (Array.isArray(g.lines) ? g.lines : []).forEach((l: any) => {
         const members: Member[] = (l.members || []).map((m: any) => ({
           id: num(m.id), name: str(m.name), qty: num(m.qty), site: num(m.site), r: (m.r || ROUNDS.map(() => 0)).map(num), back: num(m.back),
-          done: num(m.done), pk: (m.pk || ROUNDS.map(() => 0)).map(num), pd: num(m.pd), p80: num(m.p80), stock: num(m.stock),
+          done: num(m.done), pk: (m.pk || ROUNDS.map(() => 0)).map(num), pd: num(m.pd), p80: num(m.p80), stock: num(m.stock), w: str(m.w),
         }));
         const savedLoad = ROUNDS.map((round) => sumOf(members, 'r', round));
         const savedPackV = ROUNDS.map((round) => sumOf(members, 'pk', round));
@@ -744,6 +800,9 @@ class Board {
           members,
           stock: l.stock || null,
           back: (l.back || []).map((e: any) => [num(e[0]), str(e[1]), num(e[2])] as [number, string, number]),
+          sup: num(l.sup),
+          planSubs: (Array.isArray(l.plan_subs) ? l.plan_subs : []).map((p: any) => ({ name: str(p?.name), qty: num(p?.qty), unit: str(p?.unit) })),
+          memEdits: {},
           acks: readAcks(l.acks),
           doneText: str(l.done_text),
           marks: l.marks || {},
@@ -929,6 +988,22 @@ class Board {
   nameEmpty(row: Row) {
     return row.nameInput.trim() === '';
   }
+  /** ชื่อทีละรายการในบรรทัดที่รวมกัน (ปุ่มแยก) ที่แก้แล้วยังไม่บันทึก */
+  memEdited(row: Row) {
+    return row.members.filter((m) => row.memEdits[m.id] !== undefined && row.memEdits[m.id].trim() !== m.name);
+  }
+  memChanged(row: Row) {
+    return row.ids.length > 1 && this.memEdited(row).length > 0;
+  }
+  memEmpty(row: Row) {
+    return this.memEdited(row).some((m) => row.memEdits[m.id].trim() === '');
+  }
+  setMember(row: Row, id: number, text: string) {
+    row.memEdits = { ...row.memEdits, [id]: text.replace(/\s*\n\s*/g, ' ') };
+    this.touch(row);
+    this.ctx++;
+    this.emit();
+  }
   qtyInvalid(tr: Tr) {
     return ROUNDS.some((r) => normQty(tr.load[r - 1]) === null || normQty(tr.pack[r - 1]) === null);
   }
@@ -936,11 +1011,11 @@ class Board {
     return row.pendingDone !== row.doneRound || this.packChanged(row) || this.p80Changed(row) || ROUNDS.some((r) => normQty(row.load[r - 1]) !== row.savedLoad[r - 1]);
   }
   anyChange(row: Row) {
-    return this.rowChanged(row) || this.noteChanged(row) || this.nameChanged(row);
+    return this.rowChanged(row) || this.noteChanged(row) || this.nameChanged(row) || this.memChanged(row);
   }
   // ที่แก้นอกกล่องจัด (กล่องจัดบันทึกเอง ช่องอื่นรอปุ่มบันทึก)
   rowOtherChange(row: Row) {
-    return row.pendingDone !== row.doneRound || this.p80Changed(row) || ROUNDS.some((r) => normQty(row.load[r - 1]) !== row.savedLoad[r - 1]) || this.noteChanged(row) || this.nameChanged(row);
+    return row.pendingDone !== row.doneRound || this.p80Changed(row) || ROUNDS.some((r) => normQty(row.load[r - 1]) !== row.savedLoad[r - 1]) || this.noteChanged(row) || this.nameChanged(row) || this.memChanged(row);
   }
   subValues(sub: Sub): SubSaved {
     return {
@@ -1038,7 +1113,7 @@ class Board {
     let loading = false;
     const count = (tr: Tr, target: number) => {
       const done = tr.pendingDone;
-      if (done > 0 && done !== round) return;
+      // ติ๊กครบรอบอื่นแล้วไม่นับ เฉพาะเมื่อยอดถึงจริง (need) · ติ๊กไว้แต่จำนวนเพิ่มทีหลัง = ยังค้าง นับในรอบนี้ (เหมือนเว็บ 18 พ.ย. 69)
       const need = Math.max(round2(target - (sentQty(tr) - qtyOf(tr, round))), 0);
       if (need <= 0 && done !== round) return;
       const pack = packOf(tr, round);
@@ -1046,7 +1121,9 @@ class Board {
       total++;
       if (tr.pendingPack === round || pack >= need - 0.005) packed++;
       if (done === round || load >= need - 0.005) loaded++;
-      if (pack > 0 || tr.pendingPack === round) packing = true;
+      // ยอดที่ยกมาจากรอบก่อนไม่นับว่าเริ่มจัด (ตรงกับหน้าแจ้งจัดงาน sjb_status)
+      const carried = this.carryOf(tr, round);
+      if (pack > carried + 0.005 || (tr.pendingPack === round && carried <= 0)) packing = true;
       if (this.packPending(tr, round)) pending = true;
       if (load > 0 || done === round) loading = true;
     };
@@ -1061,6 +1138,17 @@ class Board {
     // ไม่มีรายการต้องส่งในรอบนี้แล้ว (ครบในรอบก่อน) = ขึ้นครบแล้ว
     const status = loaded === total ? 'loaded' : loading ? 'loading' : pending ? 'packing' : packing ? 'packed' : 'waiting';
     return { status, total, packed, left: total - loaded };
+  }
+
+  /** ยอดที่ยกมาจากรอบก่อนของแถวนี้ (บรรทัดรวม = รวมทุกรายการในบรรทัด) */
+  carryOf(tr: Tr, round: number) {
+    const entry = this.carry[String(round)];
+    if (!entry) return 0;
+    if (tr.isSub) return num((entry.s || {})[String(tr.id)]);
+    return round2(tr.ids.reduce((t, id) => t + num((entry.i || {})[String(id)]), 0));
+  }
+  carryFrom(round: number) {
+    return num(this.carry[String(round)]?.from);
   }
 
   // รอบที่เปิด = 1 ถึงรอบสูงสุดที่แจ้งจัดงานแล้ว (รวมที่ติ๊กค้าง) · รอบที่ยังไม่แจ้งแต่มีข้อมูลแล้วเปิดด้วย
@@ -1101,6 +1189,21 @@ class Board {
       };
     });
     return { shown, current, jobTop, jobRows, editing: this.editRound };
+  }
+  /** แถวนี้อยู่ในรอบไหม = มีจำนวนจัด/ขึ้น (บันทึกแล้วหรือกรอกค้าง) · ติ๊กครบ · มีรูปในรอบนั้น (เหมือน rowInRound ของเว็บ) */
+  inRound(tr: Tr, round: number) {
+    const i = round - 1;
+    if (doneAt(tr) === round || savedDone(tr) === round || savedPack(tr) === round || tr.pendingDone === round || tr.pendingPack === round) return true;
+    if (this.photoTotal(tr, round) > 0) return true;
+    return [tr.load[i], savedLoadOf(tr, i), tr.pack[i], savedPackOf(tr, i)].some((v) => num(v) > 0);
+  }
+  /** รอบที่ตารางแสดง (เหมือน tableRounds ของเว็บ): เลือกรอบ = รอบนั้น · ทุกรอบ = รอบ 1 ถึงรอบล่าสุดที่แจ้ง + รอบที่มีข้อมูล · นอกนั้นรอบปัจจุบัน */
+  tableRounds(pick: RoundPick, tab: TabKey): number[] {
+    const { shown, current } = this.roundView();
+    if (typeof pick === 'number') return [pick];
+    if (!(pick === 'all' || tab === 'done')) return shown ? [shown] : [];
+    const top = Math.max(current, shown);
+    return ROUNDS.filter((round) => round <= top || this.roundHasData(round));
   }
   setEditRound(round: number) {
     this.editRound = round;
@@ -1463,6 +1566,28 @@ class Board {
     this.touch(sub);
     this.emit();
   }
+  /** ดึงรายการย่อยตามแผน (เหมือน pullSubs ของเว็บ): เป็นรายการย่อยใหม่ที่ยังไม่บันทึก · ชื่อที่มีอยู่แล้วข้าม */
+  pullSubs(row: Row) {
+    const key = (name: string) => name.replace(/\s+/g, ' ').trim().toLowerCase();
+    const have = new Set(row.subs.filter((x) => !x.deleted).map((x) => key(x.name)));
+    const add = row.planSubs.filter((p) => !have.has(key(p.name)));
+    if (!add.length) {
+      this.hooks.toast('รายการย่อยตามแผนมีอยู่ใต้รายการนี้ครบแล้ว');
+      return;
+    }
+    add.forEach((p) => {
+      this.addSub(row);
+      const sub = row.subs[row.subs.length - 1];
+      sub.name = p.name;
+      sub.qty = qtyText(p.qty);
+      sub.unit = p.unit;
+      this.touch(sub);
+    });
+    const noUnit = add.filter((p) => !p.unit).length;
+    this.hooks.toast('ดึงรายการย่อย ' + add.length + ' รายการ' + (noUnit ? ' · ' + noUnit + ' รายการยังไม่มีหน่วย กรอกเพิ่มได้' : '') + ' · กดบันทึกเพื่อยืนยัน');
+    this.ctx++;
+    this.emit();
+  }
   addSub(row: Row) {
     const sub = this.makeSub(row, { id: 0, saved: {} });
     sub.saved = null;
@@ -1563,6 +1688,8 @@ class Board {
       const qty = Number(norm) || 0;
       const roundBack = returns.filter((e) => e[0] === round);
       const backOfRound = roundBack.reduce((t, e) => t + e[2], 0);
+      const realBack = realBacks(roundBack); // ไม่รวมที่ยืนยันส่งหน้างาน (ข้อความใต้ช่องบอกเฉพาะของที่ขึ้นรอบนี้)
+      const gotOfRound = round2(qty - realBack.reduce((t, e) => t + e[2], 0));
       sentSoFar += qty - backOfRound;
       if (!liveReach && total > 0 && round2(sentSoFar) >= total - 0.005) liveReach = round;
       const live = this.liveRound(tr, round, norm);
@@ -1579,7 +1706,7 @@ class Board {
         status = 'จำนวนไม่ถูกต้อง';
         tone = 'over';
       } else if (overAt <= 0 && reach.full === round) {
-        status = (reach.target && reach.target !== round ? 'ส่งเพิ่ม ' + fmt(round2(qty - backOfRound)) + ' · ' : '') + 'ครบเต็ม ' + fmt(full) + '/' + fmt(full);
+        status = (reach.target && reach.target !== round ? 'ส่งเพิ่ม ' + fmt(gotOfRound) + ' · ' : '') + 'ครบเต็ม ' + fmt(full) + '/' + fmt(full);
         tone = 'done';
       } else if (overAt <= 0 && reach.target === round) {
         status = 'ครบ 80% · ' + fmt(round2(sentSoFar)) + '/' + fmt(full);
@@ -1589,8 +1716,8 @@ class Board {
         status = 'ครบ';
         tone = 'done';
       } else if (qty > 0) {
-        const backText = roundBack.map((e) => e[1] + ' ' + fmt(e[2]) + ' ').join('');
-        status = overAt > 0 ? 'เกิน ' + fmt(overAt) : 'ได้ ' + fmt(round2(qty - backOfRound)) + ' ' + backText + 'ค้าง ' + fmt(rest);
+        const backText = realBack.map((e) => e[1] + ' ' + fmt(e[2]) + ' ').join('');
+        status = overAt > 0 ? 'เกิน ' + fmt(overAt) : 'ได้ ' + fmt(gotOfRound) + ' ' + backText + 'ค้าง ' + fmt(rest);
         tone = overAt > 0 ? 'over' : '';
       }
       return {
@@ -1607,6 +1734,8 @@ class Board {
         packChanged: packNorm !== null && packNorm !== savedPackOf(tr, i),
         packLive: packBy !== '',
         packTag: packBy ? packBy + ' · จัดรอบันทึก' : '',
+        // ของที่จัดไว้รอบก่อนยังไม่ขึ้น ระบบยกมาตอนแจ้งรอบนี้ · ขึ้นแล้ว/ลบยอดจัดแล้ว = ไม่ต้องบอก
+        carryTag: this.carryOf(tr, round) > 0 && num(packNorm) > 0 && !(qty > 0) ? 'ยกมาจากรอบ ' + this.carryFrom(round) : '',
         packTick: packDone === round,
         packTickDisabled: this.saving || locked || doneLock || (packDone !== 0 && packDone !== round),
         status: doneLock ? lockText : status,
@@ -2067,7 +2196,7 @@ class Board {
       subs.filter((s) => this.subChanged(s) && (this.isNewSub(s) || s.deleted || this.subOtherChange(s) || !this.packAutoOk(s))).length;
     const badQty = this.rows.filter((row) => this.qtyInvalid(row)).length;
     // ชื่อว่างเฉพาะแถวที่แก้ชื่อเป็นว่าง (เว็บ 21 พ.ย. 69 หน้างาน 1562: รายการนอก ปร. ชื่อว่างมาจากหน้าสร้างบิล บันทึกทั้งหน้าไม่ได้)
-    const badName = this.rows.filter((row) => this.nameChanged(row) && this.nameEmpty(row)).length;
+    const badName = this.rows.filter((row) => (this.nameChanged(row) && this.nameEmpty(row)) || (this.memChanged(row) && this.memEmpty(row))).length;
     const badSub = subs.filter((s) => this.subProblem(s)).length;
     const others = ROUNDS.filter((r) => this.headChanged(r) || this.splitChanged(r)).length + ROUNDS.filter((r) => this.jobChanged(r)).length + this.photoChanged().length;
     const edits = changedRows + others;
@@ -2075,7 +2204,7 @@ class Board {
     const liveRows = this.allTrs().filter((tr) => this.loadPending(tr) && !this.loadMine(tr));
     const local =
       others +
-      this.rows.filter((row) => this.p80Changed(row) || this.noteChanged(row) || this.nameChanged(row) || this.loadMine(row) || (this.packChanged(row) && !this.packAutoOk(row))).length +
+      this.rows.filter((row) => this.p80Changed(row) || this.noteChanged(row) || this.nameChanged(row) || this.memChanged(row) || this.loadMine(row) || (this.packChanged(row) && !this.packAutoOk(row))).length +
       subs.filter((s) => this.subChanged(s) && (this.isNewSub(s) || s.deleted || this.subPlainChange(s) || this.loadMine(s) || !this.packAutoOk(s))).length;
     const liveNames = Array.from(new Set(liveRows.map((tr) => tr.liveBy).filter(Boolean)));
     const problems: string[] = [];
@@ -2118,11 +2247,18 @@ class Board {
     rows.forEach((row) => {
       const parts: string[] = [];
       const ids = row.members.map((m) => m.id);
+      // ชื่อที่แก้ทีละรายการในบรรทัดที่รวมกัน (ปุ่มแยก) ชนะชื่อที่แก้ทั้งบรรทัด สำหรับรายการนั้น
+      const edited = this.memChanged(row) ? this.memEdited(row) : [];
       if (this.nameChanged(row)) {
         const name = row.nameInput.trim();
-        row.members.forEach((m) => changes.names.push({ id: m.id, name, base: m.name }));
+        row.members.filter((m) => !edited.includes(m)).forEach((m) => changes.names.push({ id: m.id, name, base: m.name }));
         parts.push('เปลี่ยนชื่อเป็น: ' + name + (ids.length > 1 ? ' (ทั้ง ' + ids.length + ' รายการ)' : ''));
       }
+      edited.forEach((m) => {
+        const name = row.memEdits[m.id].trim();
+        changes.names.push({ id: m.id, name, base: m.name });
+        parts.push('เปลี่ยนชื่อรายการที่รวมอยู่: ' + m.name + ' → ' + name + ' (แยกออกจากบรรทัดนี้)');
+      });
       if (this.rowChanged(row)) {
         changes.rows.push(...this.memberEntries(row));
         if (this.p80Changed(row)) parts.push(row.p80 ? 'ติ๊ก 80%: จำนวน ' + fmt(row.qty) + ' → ' + fmt(this.targetQty(row)) : 'ยกเลิก 80%: จำนวนกลับเป็น ' + fmt(row.qty));
@@ -2327,6 +2463,14 @@ class Board {
     (data.names || []).forEach((saved: any) => {
       const row = this.rowOfItem.get(num(saved.id));
       if (!row) return;
+      // แก้ชื่อรายการเดียวในบรรทัดที่รวมกัน (ปุ่มแยก): ชื่อบรรทัดไม่เปลี่ยน รอโหลดหน้าใหม่ให้แยกเอง
+      if (row.memEdits[num(saved.id)] !== undefined) {
+        row.members = row.members.map((m) => (m.id === num(saved.id) ? { ...m, name: str(saved.name) } : m));
+        const { [num(saved.id)]: _done, ...rest } = row.memEdits;
+        row.memEdits = rest;
+        this.touch(row);
+        return;
+      }
       row.nameInput = str(saved.name);
       row.nameSaved = row.nameInput;
       row.name = row.nameInput;
@@ -2442,6 +2586,7 @@ class Board {
       row.p80 = row.p80Saved;
       row.note = row.noteSaved;
       row.nameInput = row.nameSaved;
+      row.memEdits = {};
       row.renaming = false;
       row.subs = row.subs.filter((s) => !this.isNewSub(s));
       row.subs.forEach((s) => this.resetSub(s));
@@ -2550,7 +2695,7 @@ class Board {
   syncLine(row: Row, line: any) {
     const members: Member[] = (line.members || []).map((m: any) => ({
       id: num(m.id), name: str(m.name), qty: num(m.qty), site: num(m.site), r: (m.r || ROUNDS.map(() => 0)).map(num), back: num(m.back),
-      done: num(m.done), pk: (m.pk || ROUNDS.map(() => 0)).map(num), pd: num(m.pd), p80: num(m.p80), stock: num(m.stock),
+      done: num(m.done), pk: (m.pk || ROUNDS.map(() => 0)).map(num), pd: num(m.pd), p80: num(m.p80), stock: num(m.stock), w: str(m.w),
     }));
     let changed = false;
     ROUNDS.forEach((round, i) => {
@@ -2591,6 +2736,7 @@ class Board {
     row.members = members;
     row.doneText = savedDone(row) > 0 ? str(line.done_text) : '';
     row.back = (line.back || []).map((e: any) => [num(e[0]), str(e[1]), num(e[2])] as [number, string, number]);
+    row.sup = num(line.sup);
     row.acks = readAcks(line.acks);
     row.stock = line.stock || null;
     row.avail = num(line.avail);
@@ -2692,6 +2838,7 @@ class Board {
     this.live = data.live && typeof data.live === 'object' ? data.live : {};
     this.allTrs().forEach((tr) => this.applyLive(tr, true));
     this.drafts = { items: data.drafts?.items || {}, subs: data.drafts?.subs || {} };
+    this.carry = readCarry(data.carry);
     this.syncStamp = str(data.stamp);
     this.syncLog = Math.max(this.syncLog, num(data.log));
     if (data.struct && data.struct !== this.struct) this.staleBy = Array.isArray(data.by) ? data.by : [];
@@ -2775,7 +2922,7 @@ class Board {
   }
 
   // ---------- สรุปบนหัวหน้า ----------
-  counts() {
+  counts(packRound = 0) {
     const rows = this.groups.filter((g) => g.sec === 'goods').flatMap((g) => g.rows);
     const extraRows = this.groups.filter((g) => g.sec === 'extra').flatMap((g) => g.rows);
     // รายการที่นับ: รายการหลัก + ย่อยที่ใส่จำนวน (นับรวมกัน)
@@ -2790,9 +2937,73 @@ class Board {
       // แท็บเกิน: รายการ/ย่อยที่เกิน (ใน ปร. + นอก ปร.) + แถวลบรายการแล้ว · แท็บค้างนับแถวลบรายการแล้วด้วย (ยังต้องกดรับทราบ)
       over: (rows.concat(extraRows) as Tr[]).concat(rows.concat(extraRows).flatMap(countedSubs)).filter(isOver).length + this.gone.length,
       todoTab: items.length - done + this.gone.length,
+      // แท็บจัด: ใน ปร. + นอก ปร. + รายการย่อย (ไม่รวมไม่นับเป็นของ · เหมือน packItems ของเว็บ)
+      packed: (rows.concat(extraRows) as Tr[]).concat(rows.concat(extraRows).flatMap(countedSubs)).filter((tr) => packWaiting(tr, packRound)).length,
+      packNone: (rows.concat(extraRows) as Tr[]).concat(rows.concat(extraRows).flatMap(countedSubs)).filter(packNone).length,
       extraDone: extraRows.filter(isDone).length,
       extraAll: extraRows.length,
       skipAll: this.groups.filter((g) => g.sec === 'skip').reduce((t, g) => t + g.rows.length, 0),
+    };
+  }
+
+  /**
+   * ตัวเลือกรอบของแท็บนี้ + จำนวนแถวที่จะเห็น (เหมือน refreshDoneRound ของเว็บ): ใน ปร. + นอก ปร. แยกตัวเลข · แสดงเฉพาะรอบที่มีรายการ
+   */
+  roundOptions(tab: TabKey, packView: PackView, pick: RoundPick): { value: string; label: string }[] {
+    const rows = this.groups.filter((g) => g.sec === 'goods').flatMap((g) => g.rows);
+    const extraRows = this.groups.filter((g) => g.sec === 'extra').flatMap((g) => g.rows);
+    const itemsOf = (list: Row[]): Tr[] => (list as Tr[]).concat(list.flatMap(countedSubs));
+    const inTab = (tr: Tr) => (tab === 'packed' ? packHit(tr, packView, 0) : tab === 'all' || (tab === 'over' ? isOver(tr) : (tab === 'done') === doneAt(tr) > 0));
+    const inRound = (tr: Tr, round: number) =>
+      tab === 'packed' ? (packView === 'none' ? pick === round && packNone(tr) : packWaiting(tr, round)) : inTab(tr) && (tab === 'done' ? doneAt(tr) === round : this.inRound(tr, round));
+    const text = (n: number, extra: number) => (tab === 'packed' || !extra ? String(n + extra) : (n ? n + ' + ' : '') + 'นอก ปร. ' + extra);
+    const [goods, extra] = [itemsOf(rows), itemsOf(extraRows)];
+    const done = tab === 'done';
+    const { current } = this.roundView();
+    const out: { value: string; label: string }[] = [];
+    if (!done) out.push({ value: 'auto', label: current ? 'รอบปัจจุบัน (รอบ ' + current + ')' : 'รอบปัจจุบัน' });
+    out.push({ value: 'all', label: (done ? 'ครบแล้ว · ทุกรอบ (' : 'ทุกรอบ (') + text(goods.filter(inTab).length, extra.filter(inTab).length) + ')' });
+    ROUNDS.forEach((round) => {
+      const n = goods.filter((tr) => inRound(tr, round)).length;
+      const x = extra.filter((tr) => inRound(tr, round)).length;
+      if (n + x > 0 || pick === round) out.push({ value: String(round), label: (done ? 'ครบรอบ ' : 'รอบ ') + round + ' (' + text(n, x) + ')' });
+    });
+    return out;
+  }
+
+  // ---------- พิมพ์รายการครบ (เหมือน doneLines / doneSaved ของเว็บ) ค่าที่บันทึกแล้ว ----------
+  doneLines(pick: number) {
+    const ok = (tr: Tr) => {
+      const round = doneAt(tr);
+      return round > 0 && (!pick || round === pick);
+    };
+    const lines: { tr: Tr; sec: string; isSub: boolean; parentName: string }[] = [];
+    this.sortedGroups()
+      .filter((g) => g.sec !== 'skip')
+      .forEach((g) =>
+        g.rows.forEach((row) => {
+          const main = ok(row);
+          if (main) lines.push({ tr: row, sec: g.sec, isSub: false, parentName: '' });
+          row.subs.filter((x) => !this.isNewSub(x) && ok(x)).forEach((x) => lines.push({ tr: x, sec: g.sec, isSub: true, parentName: main ? '' : row.name }));
+        })
+      );
+    return lines;
+  }
+  /** ค่าในใบรายการครบของ 1 แถว: จำนวน · ส่งรอบนี้ · รวม (หักของตีกลับ) · ใครติ๊กครบ */
+  doneCells(tr: Tr, pick: number) {
+    const unitRaw = tr.isSub ? (tr.saved ? tr.saved.unit : '') : tr.unit;
+    const loads = ROUNDS.map((_, i) => num(savedLoadOf(tr, i)));
+    const total = round2(loads.reduce((t, x) => t + x, 0) - backQty(tr));
+    return {
+      name: (tr.isSub ? (tr.saved ? tr.saved.name : '') || 'รายการย่อย' : tr.name) || '(ไม่มีชื่อรายการ)',
+      unit: unitText(unitRaw.trim()),
+      qty: tr.isSub ? num(tr.saved?.qty) : tr.qty,
+      sent: pick ? loads[pick - 1] || 0 : total,
+      total,
+      round: doneAt(tr),
+      by: doneTagOf(tr),
+      note: (tr.isSub ? tr.saved?.note || '' : tr.noteSaved).trim(),
+      detail: tr.isSub ? '' : [tr.partsText, tr.p80Saved ? 'ติ๊ก 80%' : ''].filter(Boolean).join(' · '),
     };
   }
 
@@ -2872,7 +3083,7 @@ class Board {
   }
   rowHasSheetNote(row: Row, round: number) {
     const inSheet = this.sheetLine(row, this.targetQty(row)) !== null;
-    if (inSheet && (row.note.trim() !== '' || row.back.length > 0 || this.sheetBills(row, round).length > 0)) return true;
+    if (inSheet && (row.note.trim() !== '' || realBacks(row.back).length > 0 || row.sup > 0 || this.sheetBills(row, round).length > 0)) return true;
     return row.subs.some((s) => this.subHasSheetNote(s));
   }
   noteFilterCount() {
@@ -2993,7 +3204,7 @@ function Segmented<T extends string>({ options, value, onChange }: { options: { 
   const pill = useAnimatedStyle(() => ({ width: segW.value, opacity: segW.value > 0 ? 1 : 0, transform: [{ translateX: pos.value * segW.value }] }));
   return (
     <View
-      style={s.seg}
+      style={[s.seg, options.length > 3 && s.segTall]}
       accessibilityRole="tablist"
       onLayout={(e) => {
         segW.value = (e.nativeEvent.layout.width - SEG_PAD * 2) / options.length;
@@ -3004,7 +3215,7 @@ function Segmented<T extends string>({ options, value, onChange }: { options: { 
         const on = o.key === value;
         const color = o.color || C.primary;
         return (
-          <TouchableOpacity key={o.key} style={s.segItem} onPress={() => onChange(o.key)} activeOpacity={0.7} accessibilityRole="tab" accessibilityState={{ selected: on }}>
+          <TouchableOpacity key={o.key} style={[s.segItem, options.length > 3 && s.segItemTall]} onPress={() => onChange(o.key)} activeOpacity={0.7} accessibilityRole="tab" accessibilityState={{ selected: on }}>
             <Text style={[s.segText, on && { color: C.text }]} numberOfLines={1}>
               {o.label}
             </Text>
@@ -3061,6 +3272,8 @@ interface CardActions {
   name: (row: Row, text: string) => void;
   nameDone: (row: Row, cancel: boolean) => void;
   addSub: (row: Row) => void;
+  pullSubs: (row: Row) => void;
+  member: (row: Row, id: number, text: string) => void;
   subField: (sub: Sub, field: 'name' | 'qty' | 'unit', text: string) => void;
   subQtyDone: (sub: Sub) => void;
   subDelete: (sub: Sub) => void;
@@ -3093,8 +3306,56 @@ const RETURN_STATUS: Record<string, { text: string; icon: 'alert-circle' | 'car'
   picked: { text: 'รับคืนแล้ว', icon: 'checkmark-circle', color: '#fff', bg: C.ok },
 };
 
+const photoUrl = (path: string) => (/^(file:|content:|http)/.test(path) ? path : API_BASE + '/' + path);
+
+/** รูปย่อของรอบ (แท็บครบแล้ว / เลือกดูรอบ / แท็บจัด · เหมือน .sic-thumbs ของเว็บ) · แตะ = เปิดรูปจัดของรอบนั้น */
+function Thumbs({ b, tr, round, act }: { b: Board; tr: Tr; round: number; act: CardActions }) {
+  const list = b.savedPhotos(tr, round);
+  if (!list.length) return null;
+  return (
+    <View style={s.thumbs}>
+      {list.map((ph) => (
+        <TouchableOpacity key={ph.id} onPress={() => act.viewPhoto(tr, round)} accessibilityLabel={'ดูรูปจัดของ รอบ ' + round + (ph.from ? ' ยกมาจากรอบ ' + ph.from : '')}>
+          <Image source={{ uri: photoUrl(ph.thumb || ph.src) }} style={s.thumb} />
+        </TouchableOpacity>
+      ))}
+    </View>
+  );
+}
+
+/** รอบที่ดูอย่างเดียว (เลือกดูรอบอื่น/ทุกรอบ): ยอดจัด/ขึ้น + สถานะ + รูป บรรทัดเดียว · ไม่มีข้อมูลในรอบ = ไม่แสดง */
+function RoundLine({ b, tr, cell, act, thumbs }: { b: Board; tr: Tr; cell: ReturnType<Board['roundCells']>[number]; act: CardActions; thumbs: boolean }) {
+  const round = cell.round;
+  const rc = roundColor(round);
+  const total = b.photoTotal(tr, round);
+  if (!b.inRound(tr, round) && !cell.status) return null;
+  const pack = packOf(tr, round);
+  const load = qtyOf(tr, round);
+  return (
+    <View style={[s.roundBox, { backgroundColor: rc.tint, borderColor: rc.c + '2E' }]}>
+      <View style={s.roundBoxHead}>
+        <RoundPill round={round} />
+        <Text style={s.lineQty}>
+          จัด <Text style={s.lineNum}>{pack > 0 ? fmt(pack) : '-'}</Text>
+          {'   '}ขึ้น <Text style={s.lineNum}>{load > 0 ? fmt(load) : '-'}</Text>
+        </Text>
+        {total > 0 && (
+          <TouchableOpacity style={[s.photoBtn, s.photoBtnOn]} onPress={() => act.viewPhoto(tr, round)} accessibilityLabel={'ดูรูปจัดของ รอบ ' + round}>
+            <Text style={[s.photoBtnText, { color: '#fff' }]}>{'ดูรูป ' + total}</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+      {!!cell.status && (
+        <Text style={[s.lineStatus, cell.tone === 'over' && { color: C.bad }, cell.tone === 'done' && { color: C.ok, fontWeight: '800' }]}>{cell.status}</Text>
+      )}
+      {!!cell.carryTag && <Text style={s.carryTag}>{cell.carryTag}</Text>}
+      {thumbs && <Thumbs b={b} tr={tr} round={round} act={act} />}
+    </View>
+  );
+}
+
 /** ช่องรอบ 1 รอบ: หัว (รอบ + สถานะ + ปุ่มรูป) · กล่องจัดของ / ขึ้นรถ (จำนวน + ติ๊กครบ) · ป้ายคนอื่นกรอก · ค่าชนกัน */
-function RoundBox({ b, tr, cell, act, disabledAll, closedView }: { b: Board; tr: Tr; cell: ReturnType<Board['roundCells']>[number]; act: CardActions; disabledAll: boolean; closedView?: boolean }) {
+function RoundBox({ b, tr, cell, act, disabledAll, closedView, thumbs }: { b: Board; tr: Tr; cell: ReturnType<Board['roundCells']>[number]; act: CardActions; disabledAll: boolean; closedView?: boolean; thumbs?: boolean }) {
   const round = cell.round;
   const rc = roundColor(round);
   const total = b.photoTotal(tr, round);
@@ -3218,7 +3479,9 @@ function RoundBox({ b, tr, cell, act, disabledAll, closedView }: { b: Board; tr:
           </TouchableOpacity>
         );
       })()}
+      {thumbs && <Thumbs b={b} tr={tr} round={round} act={act} />}
       {!!cell.packTag && <LiveTag text={cell.packTag} />}
+      {!!cell.carryTag && <Text style={s.carryTag}>{cell.carryTag}</Text>}
       {!!cell.liveTag && <LiveTag text={cell.liveTag} />}
       {conflicts.map((c) => (
         <View key={c.key + c.round} style={s.remote}>
@@ -3268,10 +3531,12 @@ function AckLines({ acks, unit, style }: { acks: Ack[]; unit: string; style: any
 function BillList({ b, row, round }: { b: Board; row: Row; round: number }) {
   const bills = b.sheetBills(row, round);
   const unit = row.unit && row.unit !== '-' ? ' ' + row.unit : '';
-  if (!row.back.length && !row.acks.length && !bills.length) return null;
+  const back = realBacks(row.back);
+  if (!back.length && !row.acks.length && !bills.length && !(row.sup > 0)) return null;
   return (
     <View style={s.billList}>
-      {row.back.map(([from, label, qty], i) => (
+      {row.sup > 0 && <Text style={[s.billLine, { fontWeight: '800', color: C.ok }]}>{'ส่งหน้างานแล้ว ' + fmt(row.sup) + unit}</Text>}
+      {back.map(([from, label, qty], i) => (
         <Text key={'b' + i} style={s.billBack}>
           <Text style={{ fontWeight: '800' }}>{label + ' ' + fmt(qty) + unit}</Text> จากรอบ {from}
         </Text>
@@ -3318,9 +3583,14 @@ function GoneCard({ g, onClear }: { g: GoneRow; onClear: () => void }) {
   );
 }
 
-// closed = แท็บค้าง + รอบที่แสดงยืนยันจบแล้ว (ไม่ได้กดแก้ไข) → ช่องรอบเหลือสถานะอย่างเดียว (RoundBox closedView)
-const RowCard = memo(function RowCard({ b, row, shown, noteOnly, act, ctxTab = '', closed = false }: { b: Board; row: Row; v: number; ctx: number; shown: number; noteOnly: boolean; act: CardActions; ctxTab?: '' | 'todo' | 'done'; closed?: boolean }) {
-  const cells = b.roundCells(row).filter((c) => c.round === shown);
+// cols = รอบที่แสดง "1,2" (tableRounds) · รอบที่ไม่ใช่ shown = ดูอย่างเดียว (RoundLine)
+// closed = แท็บค้าง + รอบที่ผ่านไปแล้ว (จบรอบ/ก่อนรอบปัจจุบัน ไม่ได้กดแก้ไข) "1,2" → ช่องรอบเหลือสถานะอย่างเดียว (RoundBox closedView · เว็บ paintTodoClosed)
+const RowCard = memo(function RowCard({ b, row, shown, cols, noteOnly, act, ctxTab = '', closed = '', thumbs }: { b: Board; row: Row; v: number; ctx: number; shown: number; cols: string; noteOnly: boolean; act: CardActions; ctxTab?: CtxTab; closed?: string; thumbs: boolean }) {
+  const colList = cols.split(',');
+  const closedList = closed.split(',');
+  const cells = b.roundCells(row).filter((c) => colList.includes(String(c.round)));
+  const [memOpen, setMemOpen] = useState(false); // ปุ่มแยก: รายการที่รวมอยู่ในบรรทัดนี้
+  const back = realBacks(row.back);
   const left = b.leftInfo(row);
   const dirty = b.anyChange(row);
   const ids = row.ids;
@@ -3343,7 +3613,7 @@ const RowCard = memo(function RowCard({ b, row, shown, noteOnly, act, ctxTab = '
     <View style={[s.card, dirty && s.cardDirty, !!ctxTab && s.cardCtx]}>
       {rc && <View style={[s.doneStrip, { backgroundColor: rc.c }]} />}
       {!!ctxTab && (
-        <Text style={s.ctxNote}>{ctxTab === 'done' ? 'รายการหลักยังค้าง · แสดงคู่กับรายการย่อยที่ครบแล้ว' : 'รายการหลักครบแล้ว · แสดงคู่กับรายการย่อยที่ยังค้าง'}</Text>
+        <Text style={s.ctxNote}>{CTX_TEXT[ctxTab]}</Text>
       )}
       <View style={s.nameRow}>
         {row.renaming ? (
@@ -3388,6 +3658,11 @@ const RowCard = memo(function RowCard({ b, row, shown, noteOnly, act, ctxTab = '
             </TouchableOpacity>
           )}
           {ids.length > 1 && <Chip text={'รวม ' + ids.length + ' รายการ'} color={C.info} bg={C.infoBg} />}
+          {ids.length > 1 && (
+            <TouchableOpacity style={s.asGoodsBtn} onPress={() => setMemOpen((o) => !o)} accessibilityRole="button" accessibilityState={{ expanded: memOpen }} accessibilityLabel={'แยก ' + ids.length + ' รายการ ' + row.name}>
+              <Text style={s.asGoodsBtnText}>{memOpen ? 'ปิด' : 'แยก ' + ids.length + ' รายการ'}</Text>
+            </TouchableOpacity>
+          )}
           {row.parts.length > 1
             ? row.parts.map(([where, q], i) => <Chip key={i} text={(where !== '' ? where : 'ไม่ระบุที่') + ' ' + fmt(q)} icon="location-outline" />)
             : !!row.where && <Chip text={row.where} icon="location-outline" />}
@@ -3405,6 +3680,39 @@ const RowCard = memo(function RowCard({ b, row, shown, noteOnly, act, ctxTab = '
           )}
           {retWait > 0 && <Chip text={'รอรับคืน ' + fmt(retWait) + unitText(row.unit)} color={C.info} bg={C.infoBg} icon="time-outline" bold />}
           {retGot > 0 && <Chip text={'รับคืนแล้ว ' + fmt(retGot) + unitText(row.unit)} color={C.ok} bg={C.okBg} icon="checkmark-circle" bold />}
+        </View>
+      )}
+
+      {/* ปุ่มแยก (เว็บ 20 พ.ย. 69): รายการที่รวมอยู่ในบรรทัดนี้ทีละรายการ แก้ชื่อตัวที่รวมผิดได้ */}
+      {memOpen && ids.length > 1 && (
+        <View style={s.memBox}>
+          {row.members.map((m, i) => {
+            const name = row.memEdits[m.id] ?? m.name;
+            return (
+              <View key={m.id} style={s.memRow}>
+                <Text style={s.memNo}>{i + 1}</Text>
+                <View style={{ flex: 1, gap: 3 }}>
+                  <TextInput
+                    style={[s.memName, name.trim() !== m.name && s.inputChanged, name.trim() === '' && s.inputInvalid]}
+                    value={name}
+                    onChangeText={(t) => act.member(row, m.id, t)}
+                    onFocus={() => act.focus(row)}
+                    onBlur={() => act.focus(null)}
+                    editable={!b.saving}
+                    multiline
+                    maxLength={255}
+                    accessibilityLabel={'ชื่อรายการที่ ' + (i + 1)}
+                  />
+                  <Text style={s.memMeta}>
+                    จำนวน {fmt(m.qty)}
+                    {unitText(row.unit)} · ขึ้นแล้ว {fmt(m.r.reduce((t, x) => t + x, 0))}
+                    {m.w ? ' · มาจาก ' + m.w : ''}
+                  </Text>
+                </View>
+              </View>
+            );
+          })}
+          <Text style={s.memHint}>แก้ชื่อตัวที่รวมผิด แล้วกดบันทึก รายการนั้นจะแยกออกจากบรรทัดนี้</Text>
         </View>
       )}
 
@@ -3429,14 +3737,21 @@ const RowCard = memo(function RowCard({ b, row, shown, noteOnly, act, ctxTab = '
       </View>
 
       {cells.map((cell) => (
-        <RoundBox key={cell.round} b={b} tr={row} cell={cell} act={act} disabledAll={b.saving} closedView={closed} />
+        closedList.includes(String(cell.round)) ? (
+          <RoundBox key={cell.round} b={b} tr={row} cell={cell} act={act} disabledAll={b.saving} closedView />
+        ) : cell.round !== shown ? (
+          <RoundLine key={cell.round} b={b} tr={row} cell={cell} act={act} thumbs={thumbs} />
+        ) : (
+          <RoundBox key={cell.round} b={b} tr={row} cell={cell} act={act} disabledAll={b.saving} thumbs={thumbs} />
+        )
       ))}
 
       {noteOnly ? (
         inSheet ? <BillList b={b} row={row} round={b.latestJobRound()} /> : null
-      ) : row.back.length > 0 || row.acks.length > 0 || poShow.length > 0 ? (
+      ) : row.sup > 0 || back.length > 0 || row.acks.length > 0 || poShow.length > 0 ? (
         <View style={s.poBox}>
-          {row.back.map(([r, label, q], i) => (
+          {row.sup > 0 && <Text style={s.supLine}>{'ส่งหน้างานแล้ว ' + fmt(row.sup) + unitText(row.unit)}</Text>}
+          {back.map(([r, label, q], i) => (
             <Text key={'r' + i} style={s.backLine}>
               <Text style={{ fontWeight: '800' }}>{label + ' ' + fmt(q) + unitText(row.unit)}</Text> จากรอบ {r}
             </Text>
@@ -3471,16 +3786,24 @@ const RowCard = memo(function RowCard({ b, row, shown, noteOnly, act, ctxTab = '
         multiline
         accessibilityLabel={'หมายเหตุ ' + row.name}
       />
-      <TouchableOpacity style={s.addSub} onPress={() => act.addSub(row)} disabled={b.saving}>
-        <Ionicons name="add-circle-outline" size={16} color={C.primary} />
-        <Text style={s.addSubText}>เพิ่มรายการย่อย</Text>
-      </TouchableOpacity>
+      <View style={s.addSubRow}>
+        <TouchableOpacity style={s.addSub} onPress={() => act.addSub(row)} disabled={b.saving}>
+          <Ionicons name="add-circle-outline" size={16} color={C.primary} />
+          <Text style={s.addSubText}>เพิ่มรายการย่อย</Text>
+        </TouchableOpacity>
+        {row.planSubs.length > 0 && (
+          <TouchableOpacity style={s.addSub} onPress={() => act.pullSubs(row)} disabled={b.saving} accessibilityLabel={'ดึงรายการย่อยตามแผน ' + row.name}>
+            <Text style={s.addSubText}>ดึงรายการย่อย ({row.planSubs.length})</Text>
+          </TouchableOpacity>
+        )}
+      </View>
     </View>
   );
 });
 
-const SubCard = memo(function SubCard({ b, sub, shown, act }: { b: Board; sub: Sub; v: number; ctx: number; shown: number; act: CardActions }) {
-  const cells = b.roundCells(sub).filter((c) => c.round === shown);
+const SubCard = memo(function SubCard({ b, sub, shown, cols, act, thumbs, beside }: { b: Board; sub: Sub; v: number; ctx: number; shown: number; cols: string; act: CardActions; thumbs: boolean; beside: boolean }) {
+  const colList = cols.split(',');
+  const cells = b.roundCells(sub).filter((c) => colList.includes(String(c.round)));
   const left = b.leftInfo(sub);
   const v = b.subValues(sub);
   const saved = sub.saved;
@@ -3492,7 +3815,7 @@ const SubCard = memo(function SubCard({ b, sub, shown, act }: { b: Board; sub: S
   return (
     <View style={s.subWrap}>
       <View style={s.subConnector} />
-      <View style={[s.subCard, sub.deleted && s.subDeleted, b.subChanged(sub) && s.cardDirty]}>
+      <View style={[s.subCard, sub.deleted && s.subDeleted, b.subChanged(sub) && s.cardDirty, beside && s.cardCtx]}>
         <View style={s.subHead}>
           <TextInput
             style={[s.subName, changed('name') && s.inputChanged, v.name === '' && s.inputInvalid]}
@@ -3516,6 +3839,7 @@ const SubCard = memo(function SubCard({ b, sub, shown, act }: { b: Board; sub: S
         </View>
         <View style={s.tags}>
           <Chip text="รายการย่อย" color={C.info} bg={C.infoBg} icon="return-down-forward" />
+          {beside && <Chip text="ครบแล้ว" color={C.ok} bg={C.okBg} bold />}
           {!!doneTagOf(sub) && <Chip text={doneTagOf(sub)} color={C.ok} bg={C.okBg} icon="checkmark-circle" bold />}
           {b.isNewSub(sub) && <Chip text="ยังไม่บันทึก" color={C.warn} bg={C.warnBg} icon="create" bold />}
           {sub.deleted && <Chip text="จะลบตอนบันทึก" color={C.bad} bg={C.badBg} icon="trash" bold />}
@@ -3550,7 +3874,11 @@ const SubCard = memo(function SubCard({ b, sub, shown, act }: { b: Board; sub: S
           </View>
         </View>
         {cells.map((cell) => (
-          <RoundBox key={cell.round} b={b} tr={sub} cell={cell} act={act} disabledAll={disabled} />
+          cell.round !== shown ? (
+            <RoundLine key={cell.round} b={b} tr={sub} cell={cell} act={act} thumbs={thumbs} />
+          ) : (
+            <RoundBox key={cell.round} b={b} tr={sub} cell={cell} act={act} disabledAll={disabled} thumbs={thumbs} />
+          )
         ))}
         <TextInput
           style={[s.noteInput, changed('note') && s.inputChanged]}
@@ -3723,7 +4051,12 @@ export default function SiteItemCheckScreen() {
   const b = boardRef.current;
   const bump = useCallback(() => setTick((t) => t + 1), []);
 
-  const [tab, setTab] = useState<'over' | 'todo' | 'done' | 'all'>('todo');
+  const [tab, setTab] = useState<TabKey>('todo');
+  const [roundPick, setRoundPick] = useState<RoundPick>('auto'); // เลือกดูตามรอบ (อยู่ต่อเมื่อสลับแท็บ)
+  const [packView, setPackView] = useState<PackView>('packed'); // แท็บจัด: จัดแล้ว / ค้างจัด
+  const [roundOpen, setRoundOpen] = useState(false);
+  const [doneSheet, setDoneSheet] = useState<number | null>(null); // หน้าต่างพิมพ์รายการครบ: 0 ทุกรอบ · เลขรอบ · null ปิด
+  const [headPulled, setHeadPulled] = useState<Record<string, string>>({}); // รถที่ดึงคนขับ/ผู้ช่วยมาให้แล้ว {ช่องรถ: ทะเบียน}
   const [search, setSearch] = useState('');
   const [sortMode, setSortMode] = useState<'name' | 'order'>('name');
   const [skipOpen, setSkipOpen] = useState(false);
@@ -3750,6 +4083,8 @@ export default function SiteItemCheckScreen() {
   headOpenRef.current = headRound; // act (สร้างครั้งเดียว) อ่านว่ามีป๊อปอัปข้อมูลใบส่งเปิดอยู่ไหม
   // รถไม่ว่างช่วงวันเวลาส่ง/วันที่ขึ้นของของรอบที่เปิดข้อมูลใบส่ง (car_availability · คีย์ทะเบียน) · เหมือน headBusy ของเว็บ
   const [headBusy, setHeadBusy] = useState<HeadBusy>({ cars: {}, window: null });
+  const headDraftRef = useRef<Head | null>(null);
+  headDraftRef.current = headDraft;
   const headBusySeq = useRef(0);
   const [sheetRound, setSheetRound] = useState(0);
   const [who, setWho] = useState<{ round: number; loading: boolean; error: string; lines: WhoLine[]; rows: any } | null>(null);
@@ -3809,7 +4144,7 @@ export default function SiteItemCheckScreen() {
 
   // หน้าว่าง = ไม่ได้เปิดหน้าต่าง ไม่ได้พิมพ์ช่องไหนอยู่ (โหลดหน้าใหม่ได้โดยไม่รบกวน)
   const modalOpenRef = useRef(false);
-  modalOpenRef.current = !!(confirm || leave || headRound || sheetRound || who || photo || pick || viewer || shortOpen);
+  modalOpenRef.current = !!(confirm || leave || headRound || sheetRound || who || photo || pick || viewer || shortOpen || doneSheet !== null || roundOpen);
   // ของขาดรายการใหม่ (ไม่เคยเด้ง) = เด้งป๊อปอัปเอง ถ้าไม่มีหน้าต่างอื่นเปิดอยู่ · หมดแล้ว = ปิดป๊อปอัป
   const shortKeys = b ? b.shorts.map((x) => x.key).join(',') : '';
   useEffect(() => {
@@ -3876,15 +4211,38 @@ export default function SiteItemCheckScreen() {
     }
     const timer = setTimeout(async () => {
       try {
-        const data = await api('car_availability', { round: headRound, deliver_at: headAt, load_at: headLoad });
+        // วันส่ง ไม่มี = วันที่ขึ้นของ · ไม่ใส่/ผ่านมาแล้ว = ตรวจเวลาตอนนี้ (เหมือน busyWhen ของเว็บ)
+        const day = headAt ? headAt.slice(0, 10) : headLoad;
+        const now = new Date();
+        const pad2 = (n: number) => String(n).padStart(2, '0');
+        const today = now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate());
+        const at = day && day >= today ? '' : day ? 'past' : 'empty';
+        const when = at ? { deliver_at: today + ' ' + pad2(now.getHours()) + ':' + pad2(now.getMinutes()), load_at: '' } : { deliver_at: headAt, load_at: headLoad };
+        const data = await api('car_availability', { round: headRound, ...when });
         if (seq !== headBusySeq.current) return;
-        setHeadBusy({ cars: data.cars && typeof data.cars === 'object' ? data.cars : {}, window: data.window || null });
+        const cars: Record<string, BusyItem[]> = data.cars && typeof data.cars === 'object' ? data.cars : {};
+        setHeadBusy({ cars, window: data.window || null, at });
+        dropBlockedCars(cars);
       } catch {
         if (seq === headBusySeq.current) setHeadBusy({ cars: {}, window: null }); // ตรวจไม่ได้ = ตัวเลือกรถแบบเดิม
       }
     }, 300);
     return () => clearTimeout(timer);
   }, [api, headRound, headInternal, headAt, headLoad]);
+
+  // รถที่พนักงานทั่วไปจองไว้ เลือกค้างอยู่ (เปลี่ยนวันที่แล้วชนใบจอง) = ล้างแล้วบอก · คันที่รอบนี้บันทึกไว้แล้วคงไว้ (เหมือน dropBlockedCar ของเว็บ)
+  function dropBlockedCars(cars: Record<string, BusyItem[]>) {
+    const board = boardRef.current;
+    const draft = headDraftRef.current;
+    if (!board || !draft || !headRound || board.rounds[headRound].locked) return;
+    const keep = new Set(headCars(board.rounds[headRound].savedHead).map((c) => c.vehicle));
+    const blocked = (c: { transport: string; vehicle: string }) => c.transport !== 'external' && !!c.vehicle && !keep.has(c.vehicle) && (cars[c.vehicle] || []).some((it) => BUSY_BLOCK.includes(it.kind));
+    const extras = readExtra(draft.extra_vehicles);
+    const bad = headCars(draft).filter(blocked).map((c) => c.vehicle);
+    if (!bad.length) return;
+    setHeadDraft((h) => (h ? { ...h, vehicle: blocked({ transport: h.transport, vehicle: h.vehicle }) ? '' : h.vehicle, extra_vehicles: JSON.stringify(extras.map((c) => (blocked(c) ? { ...c, vehicle: '' } : c))) } : h));
+    showToast('รถ ' + bad.join(', ') + ' พนักงานจองใช้อยู่ เลือกรถคันอื่น', true);
+  }
 
   // เปิดหน้า / เปลี่ยนหน้างาน (จากหน้าแจ้งจัดงาน หรือเลือกหน้างาน)
   useEffect(() => {
@@ -4012,6 +4370,7 @@ export default function SiteItemCheckScreen() {
         void api('presence_leave', {}, board.project.id).catch(() => {});
       }
       boardRef.current = null;
+      setRoundPick('auto');
       setFocusRow(null);
       setLoading(true);
       setProjectId(pid);
@@ -4065,6 +4424,8 @@ export default function SiteItemCheckScreen() {
       name: (row, text) => with_((bd) => bd.setName(row, text)),
       nameDone: (row, cancel) => with_((bd) => bd.closeRename(row, cancel)),
       addSub: (row) => with_((bd) => bd.addSub(row)),
+      pullSubs: (row) => with_((bd) => bd.pullSubs(row)),
+      member: (row, id, text) => with_((bd) => bd.setMember(row, id, text)),
       subField: (sub, field, text) => with_((bd) => bd.setSubField(sub, field, text)),
       subQtyDone: (sub) => with_((bd) => bd.commitSubQty(sub)),
       subDelete: (sub) => with_((bd) => bd.toggleDeleteSub(sub)),
@@ -4102,6 +4463,7 @@ export default function SiteItemCheckScreen() {
     headCarMap.current = headCars(card.head).map((_, k) => k + 1);
     setHeadRound(round);
     setHeadDraft({ ...card.head });
+    setHeadPulled({});
     setHeadEarly(early ? { round, ...early } : null);
   }
   /** กรอกช่องขึ้น/ติ๊กขึ้นครบในรอบที่ยังไม่มีใบส่ง และยังไม่ยืนยันรถ = เปิดข้อมูลใบส่งให้ยืนยันก่อน (ครั้งเดียวต่อรอบต่อการเปิดหน้า) */
@@ -4434,6 +4796,18 @@ export default function SiteItemCheckScreen() {
     }
   }
 
+  /** แชร์ HTML เป็นไฟล์ (พิมพ์รายการครบ) */
+  async function shareHtml(html: string, name: string, dialogTitle: string) {
+    try {
+      const uri = FileSystem.cacheDirectory + name + '.html';
+      await FileSystem.writeAsStringAsync(uri, html, { encoding: FileSystem.EncodingType.UTF8 });
+      if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(uri, { mimeType: 'text/html', dialogTitle, UTI: 'public.html' });
+      else showToast('อุปกรณ์นี้แชร์ไฟล์ไม่ได้');
+    } catch {
+      showToast('สร้างไฟล์ไม่สำเร็จ', true);
+    }
+  }
+
   // ---------- เลือกหน้างาน ----------
   async function openPicker() {
     setPick({ loading: true, error: '', list: [], q: '', co: '', cancel: false });
@@ -4456,13 +4830,21 @@ export default function SiteItemCheckScreen() {
     const groups = b.sortedGroups();
     const secShown: Record<string, boolean> = {};
     const groupRows = new Map<Group, Row[]>();
+    const picked = typeof roundPick === 'number' ? roundPick : 0;
+    const subInTab = (tr: Tr) => tab === 'all' || (tab === 'over' ? isOver(tr) : !doneAt(tr));
+    const passRound = (row: Row) => !picked || b.inRound(row, picked) || countedSubs(row).some((sb) => subInTab(sb) && b.inRound(sb, picked));
     groups.forEach((g) => {
       const isMatch = !q || g.search.includes(q);
       const collapsed = g.sec === 'skip' && !skipOpen && !q;
       const rows = g.rows.filter((row) => {
         // แถวที่กำลังแก้อยู่ไม่หายจากแท็บ แม้อีกคนบันทึกครบไปแล้ว
         // แท็บค้าง: รายการหลักค้าง หรือมีย่อยค้าง · แท็บครบแล้ว: รายการหลักครบ หรือมีย่อยครบ (นับรวมกัน)
-        const inTab = tab === 'all' || (tab === 'over' ? g.sec !== 'skip' && rowOver(row) : tab === 'done' ? isDone(row) || subDoneAny(row) : !isDone(row) || subLeft(row))
+        // เลือกรอบ: ค้าง/เกิน/ทั้งหมด = รายการหลักอยู่ในรอบ หรือมีย่อยของแท็บนี้อยู่ในรอบ · ครบแล้ว = ครบในรอบนั้น · แท็บจัด = รอบอยู่ในเงื่อนไขแล้ว
+        const inTab = (tab === 'done'
+            ? [row as Tr, ...countedSubs(row)].some((tr) => doneAt(tr) > 0 && (!picked || doneAt(tr) === picked))
+            : tab === 'packed'
+              ? [row as Tr, ...countedSubs(row)].some((tr) => packHit(tr, packView, picked))
+              : (tab === 'all' || (tab === 'over' ? g.sec !== 'skip' && rowOver(row) : !isDone(row) || subLeft(row))) && passRound(row))
           || b.trDirty(row) || row.subs.some((sb) => b.trDirty(sb)) || row === focusRow;
         return isMatch && !collapsed && inTab;
       });
@@ -4473,9 +4855,9 @@ export default function SiteItemCheckScreen() {
       }
       if (isMatch && (q || g.sec !== 'skip')) matched.push(g);
     });
-    const counts = b.counts();
+    const counts = b.counts(picked);
     // แถวลบรายการแล้ว บนสุด (แท็บเกิน/ค้าง/ทั้งหมด · ตามคำค้น) · กดรับทราบแล้วหาย
-    if (tab !== 'done' && b.gone.length) {
+    if (tab !== 'done' && tab !== 'packed' && b.gone.length) {
       const goneShown = b.gone.filter((g) => !q || keyOf(g.name + ' ' + g.subs.map((x: any) => str(x?.name)).join(' ')).includes(q));
       if (goneShown.length) {
         items.push({ type: 'goneHead', key: 'gone-head' });
@@ -4491,15 +4873,35 @@ export default function SiteItemCheckScreen() {
       // แท็บค้าง/ครบแล้ว: รายการย่อยที่ใส่จำนวนอยู่แท็บตามยอดของมันเอง (ผู้ใช้สั่ง 19 พ.ย. 69 เหมือนหน้าเว็บ
       // "รายการย่อยขึ้นของครบแต่รายการหลักยังค้าง ให้ไปแสดงที่ครบ ห้ามอยู่แท็บค้าง" · กลับกันก็เหมือนกัน) · ที่กำลังแก้ไม่หาย
       // รายการหลักที่ขึ้นมาเพราะพารายการย่อยมา (ตัวเองไม่ได้อยู่แท็บนี้) = การ์ดจาง + ป้ายบอก
-      const splitTab = tab === 'todo' || tab === 'done';
-      const inOwnTab = (tr: Tr) => (tab === 'todo' ? !doneAt(tr) : doneAt(tr) > 0);
+      // แท็บค้าง: ย่อยที่ครบแล้วแต่รายการหลักยังค้างเอง = กลับมาแสดงใต้รายการหลัก + ป้ายครบแล้ว (เว็บ 20 พ.ย. 69 กันพลาด)
+      const splitTab = tab === 'todo' || tab === 'done' || tab === 'packed';
+      const inOwnTab = (tr: Tr) => (tab === 'packed' ? packHit(tr, packView, picked) : tab === 'todo' ? !doneAt(tr) : doneAt(tr) > 0 && (!picked || doneAt(tr) === picked));
+      const byRound = picked > 0 && tab !== 'done' && tab !== 'packed';
       secGroups.forEach((g) =>
         (groupRows.get(g) || []).forEach((row) => {
           const counted = countedSubs(row);
-          const subs = row.subs.filter((sb) => !(splitTab && counted.includes(sb) && !inOwnTab(sb) && !b.trDirty(sb)));
-          const ctx = splitTab && !inOwnTab(row) && !b.trDirty(row) && row !== focusRow && subs.some((sb) => counted.includes(sb)) ? (tab as 'todo' | 'done') : '';
+          const editing = b.trDirty(row) || row === focusRow;
+          // เลือกรอบ: รายการหลักไม่ได้อยู่ในรอบ (ขึ้นเพราะรายการย่อย) = จาง และแสดงเฉพาะรายการย่อยที่อยู่ในรอบ
+          const onlySubs = byRound && !editing && !b.inRound(row, picked);
+          const subs: { sb: Sub; beside: boolean }[] = [];
+          row.subs.forEach((sb) => {
+            const dirtySub = b.trDirty(sb);
+            const own = !(splitTab && counted.includes(sb)) || inOwnTab(sb);
+            const beside = !own && tab === 'todo' && !isDone(row);
+            if (!own && !dirtySub && !beside) return;
+            if (onlySubs && !dirtySub && !b.inRound(sb, picked)) return;
+            subs.push({ sb, beside: beside && !dirtySub });
+          });
+          const ctx: CtxTab =
+            splitTab && !inOwnTab(row) && !editing && subs.some((x) => counted.includes(x.sb))
+              ? tab === 'packed'
+                ? packView
+                : (tab as 'todo' | 'done')
+              : onlySubs && subs.length
+                ? 'round'
+                : '';
           items.push({ type: 'row', row, key: row.key, ctx });
-          subs.forEach((sb) => items.push({ type: 'sub', sub: sb, key: sb.key }));
+          subs.forEach(({ sb, beside }) => items.push({ type: 'sub', sub: sb, key: sb.key, beside }));
         })
       );
     });
@@ -4524,10 +4926,24 @@ export default function SiteItemCheckScreen() {
         ? 'ผลค้นหา "' + raw + '": ' + matched.length + ' ชื่อ ' + allMatched.length + ' แถว · ' + parts.join(' · ') + ' · ค้าง ' + allMatched.filter((row) => !isDone(row)).length + ' แถว'
         : 'ไม่พบ "' + raw + '"';
     }
-    const emptyText = visible ? '' : q ? 'ไม่พบรายการนี้ในแท็บนี้ ลองกดแท็บทั้งหมด' : EMPTY_TEXT[tab];
+    const emptyText = visible
+      ? ''
+      : q
+        ? 'ไม่พบรายการนี้ในแท็บนี้ ลองกดแท็บทั้งหมด'
+        : tab === 'packed' && packView === 'none'
+          ? 'ไม่มีรายการค้างจัด'
+          : picked
+            ? ROUND_EMPTY[tab] + picked
+            : EMPTY_TEXT[tab];
     return { items, sumText, emptyText, counts };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [b, b?.ctx, search, tab, skipOpen, focusRow, sortMode, b ? b.rows.reduce((t, r) => t + r.v + r.subs.reduce((x, sb) => x + sb.v, 0), 0) : 0]);
+  }, [b, b?.ctx, search, tab, roundPick, packView, skipOpen, focusRow, sortMode, b ? b.rows.reduce((t, r) => t + r.v + r.subs.reduce((x, sb) => x + sb.v, 0), 0) : 0]);
+
+  // เกินหมดแล้ว (แก้/รับทราบ) แท็บเกินหายไป = กลับแท็บค้าง (เหมือนเว็บ)
+  const overCount = view ? view.counts.over : 0;
+  useEffect(() => {
+    if (tab === 'over' && b && overCount === 0) setTab('todo');
+  }, [tab, b, overCount]);
 
   // ---------- render ----------
   if (loading && !b) {
@@ -4577,8 +4993,15 @@ export default function SiteItemCheckScreen() {
   }
 
   const roundView = b.roundView();
+  // รอบที่แสดงในการ์ด + รูปย่อ + รอบที่ผ่านไปแล้วของแท็บค้าง (เหมือน tableRounds / is-done-tab / paintTodoClosed ของเว็บ)
+  const cols = b.tableRounds(roundPick, tab).join(',');
+  const thumbs = tab === 'done' || roundPick !== 'auto' || (tab === 'packed' && packView === 'packed');
+  const closedRounds =
+    tab === 'todo' ? ROUNDS.filter((r) => r <= roundView.current && r !== roundView.editing && (r < roundView.current || b.roundDone(r))).join(',') : '';
   const hasItems = b.rows.length > 0;
   const counts = view!.counts;
+  const roundChoices = b.roundOptions(tab, packView, roundPick);
+  const roundChoice = roundPick === 'auto' && tab === 'done' ? 'all' : String(roundPick);
 
   function renderHeader() {
     const board = b as Board;
@@ -5109,19 +5532,47 @@ export default function SiteItemCheckScreen() {
             {/* แท็บ + ค้นหา + ตัวกรอง */}
             <View style={s.toolsHead}>
               <Text style={s.toolsTitle}>รายการของ</Text>
-              {roundView.shown > 0 && <RoundPill round={roundView.shown} suffix=" ที่แสดง" />}
+              {typeof roundPick === 'number' ? (
+                <RoundPill round={roundPick} suffix=" ที่แสดง" />
+              ) : roundPick === 'all' || tab === 'done' ? (
+                <Text style={s.toolsAll}>ทุกรอบ</Text>
+              ) : (
+                roundView.shown > 0 && <RoundPill round={roundView.shown} suffix=" ที่แสดง" />
+              )}
             </View>
             <View style={s.tools}>
               <Segmented
                 options={[
                   ...(counts.over > 0 ? [{ key: 'over' as const, label: 'เกิน', count: counts.over, color: C.bad }] : []),
                   { key: 'todo' as const, label: 'ค้าง', count: counts.todoTab, color: C.warn },
+                  { key: 'packed' as const, label: 'จัด', count: packView === 'none' ? counts.packNone : counts.packed, color: C.info },
                   { key: 'done' as const, label: 'ครบแล้ว', count: counts.done, color: C.ok },
                   { key: 'all' as const, label: 'ทั้งหมด', count: counts.all, color: C.primary },
                 ]}
                 value={tab}
                 onChange={setTab}
               />
+              {tab === 'packed' && (
+                <View style={s.packView}>
+                  {([['packed', 'จัดแล้ว', counts.packed], ['none', 'ค้างจัด', counts.packNone]] as [PackView, string, number][]).map(([key, label, n]) => (
+                    <TouchableOpacity
+                      key={key}
+                      style={[s.packBtn, packView === key && s.packBtnOn]}
+                      onPress={() => setPackView(key)}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: packView === key }}
+                    >
+                      <Text style={[s.packBtnText, packView === key && { color: C.primary }]}>{label + ' ' + n}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              )}
+              <TouchableOpacity style={[s.roundSel, (tab === 'done' ? typeof roundPick === 'number' : roundPick !== 'auto') && s.roundSelOn]} onPress={() => setRoundOpen(true)} accessibilityLabel="เลือกดูตามรอบ">
+                <Text style={s.roundSelText} numberOfLines={1}>
+                  {roundChoices.find((o) => o.value === roundChoice)?.label || 'เลือกดูตามรอบ'}
+                </Text>
+                <Ionicons name="chevron-down" size={15} color={C.primary} />
+              </TouchableOpacity>
               <View style={s.searchBox}>
                 <Ionicons name="search" size={16} color={C.muted} />
                 <TextInput value={search} onChangeText={setSearch} placeholder="ค้นหาชื่อรายการ เช่น ข้องอ" placeholderTextColor={C.muted} style={s.searchInput} autoCorrect={false} />
@@ -5141,6 +5592,9 @@ export default function SiteItemCheckScreen() {
                 <TouchableOpacity style={s.toolBtn} onPress={() => setSortOpen(true)}>
                   <Ionicons name="swap-vertical" size={13} color={C.primary} />
                   <Text style={s.toolBtnText}>{sortMode === 'name' ? 'เรียงตามชื่อ ก-ฮ' : 'เรียงตามลำดับใน ปร.'}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={s.toolBtn} onPress={() => setDoneSheet(typeof roundPick === 'number' ? roundPick : 0)} accessibilityRole="button">
+                  <Text style={s.toolBtnText}>พิมพ์รายการครบ</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -5224,11 +5678,10 @@ export default function SiteItemCheckScreen() {
     if (item.type === 'sec') return renderSec(item.sec);
     if (item.type === 'goneHead') return renderGoneHead();
     if (item.type === 'gone') return <GoneCard g={item.gone} onClear={() => askGoneClear(board, item.gone)} />;
-    // แท็บค้าง: รอบที่แสดงยืนยันจบแล้ว (ยังไม่แจ้งรอบถัดไป · ไม่ได้กดแก้ไข) รายการหลักซ่อนช่องจัด/ขึ้น เหลือ "ได้ X ค้าง Y" (เว็บ paintTodoClosed · 23 พ.ย. 69)
-    // ติ๊กแจ้งรอบถัดไป = รอบที่แสดงเลื่อนเป็นรอบใหม่ (ยังไม่จบ) ช่องกลับมา · รายการย่อยแสดงตามเดิม
-    const closed = tab === 'todo' && roundView.shown > 0 && board.roundClosed(roundView.shown);
-    if (item.type === 'row') return <RowCard b={board} row={item.row} v={item.row.v} ctx={board.ctx} shown={roundView.shown} noteOnly={noteOnly} act={act} ctxTab={item.ctx} closed={closed} />;
-    return <SubCard b={board} sub={item.sub} v={item.sub.v} ctx={board.ctx} shown={roundView.shown} act={act} />;
+    // แท็บค้าง: รอบที่ผ่านไปแล้ว รายการหลักซ่อนช่องจัด/ขึ้น เหลือ "ได้ X ค้าง Y" (เว็บ paintTodoClosed · 23 พ.ย. 69) · รายการย่อยแสดงตามเดิม
+    if (item.type === 'row')
+      return <RowCard b={board} row={item.row} v={item.row.v} ctx={board.ctx} shown={roundView.shown} cols={cols} noteOnly={noteOnly} act={act} ctxTab={item.ctx} closed={closedRounds} thumbs={thumbs} />;
+    return <SubCard b={board} sub={item.sub} v={item.sub.v} ctx={board.ctx} shown={roundView.shown} cols={cols} act={act} thumbs={thumbs} beside={item.beside} />;
   }
 
   // ---------- ป๊อปอัป ----------
@@ -5392,6 +5845,39 @@ export default function SiteItemCheckScreen() {
       if (pick.idx < 0) set({ [pick.field]: v } as Partial<Head>);
       else setExtras(extras.map((car, j) => (j === pick.idx ? { ...car, [pick.field]: v } : car)));
     };
+    /**
+     * เลือกรถที่ทีมขนส่งใช้อยู่ = ฝากงานไปกับรถคันนั้น → คนขับ/ผู้ช่วยของรถคันนั้นมาใส่ให้ (เหมือน pullCrew ของเว็บ)
+     * คนที่อยู่คันอื่นของรอบนี้แล้วไม่ดึงซ้ำ · ดึงแล้วบอกใต้ช่องรถ แก้เองต่อได้
+     */
+    const pickVehicle = (plate: string) => {
+      const idx = pick.idx;
+      const key = idx < 0 ? 'vehicle' : 'x:' + idx + ':vehicle';
+      const base = idx < 0 ? { driver: d.driver, helper: d.helper } : { driver: extras[idx]?.driver || '', helper: extras[idx]?.helper || '' };
+      const crew = plate ? crewOf(headBusy.cars[plate] || []) : null;
+      const next = { ...base };
+      let got = false;
+      if (crew) {
+        const own = idx < 0 ? ['driver', 'helper'] : ['x:' + idx + ':driver', 'x:' + idx + ':helper'];
+        const take = (field: 'driver' | 'helper', name?: string) => {
+          const found = name && b.transport.drivers.includes(name) ? name : '';
+          if (found && slots.some((x) => !own.includes(x.key) && x.kind === 'person' && x.value === found)) return;
+          next[field] = found;
+          if (found) got = true;
+        };
+        take('driver', crew.driver_name);
+        take('helper', crew.assistant_name);
+      }
+      if (idx < 0) set({ vehicle: plate, ...next });
+      else setExtras(extras.map((car, j) => (j === idx ? { ...car, vehicle: plate, ...next } : car)));
+      setHeadPulled((m) => ({ ...m, [key]: got ? plate : '' }));
+    };
+    /** ใต้ช่องรถ: คันที่เลือกติดอะไร / ว่าง (บันทึกแล้วส่งคำขอจองรถให้จัดส่ง) */
+    const busyLine = (plate: string, key: string) => {
+      const info = plate ? busyNoteOf(headBusy.cars[plate] || [], headBusy, headPulled[key] === plate) : null;
+      if (!info || !info.text) return null;
+      const color = info.level === 'hard' ? C.bad : info.level === 'soft' ? C.warn : info.level === 'free' ? C.ok : C.muted;
+      return <Text style={[s.fieldHint, { color }, info.level === 'hard' && { fontWeight: '600' }]}>{info.text}</Text>;
+    };
     const dup = slots.find((x) => !!x.value && slots.some((y) => y !== x && y.kind === x.kind && y.value === x.value));
     const withValue = (list: { value: string; label: string }[], value: string) => (value && !list.some((o) => o.value === value) ? [{ value, label: value }].concat(list) : list);
     return (
@@ -5495,13 +5981,7 @@ export default function SiteItemCheckScreen() {
                 <Text style={[s.selectText, !d.vehicle && s.placeholder]}>{d.vehicle ? carLabel(d.vehicle) : 'เลือกรถ'}</Text>
                 <Ionicons name="chevron-down" size={15} color={C.muted} />
               </TouchableOpacity>
-              {!!d.vehicle &&
-                (() => {
-                  // คันที่เลือกติดอะไร / ว่าง (บันทึกแล้วส่งคำขอจองรถให้จัดส่ง)
-                  const info = busyNoteOf(headBusy.cars[d.vehicle] || [], headBusy.window);
-                  const color = info.level === 'hard' ? C.bad : info.level === 'soft' ? C.warn : info.level === 'free' ? C.ok : C.muted;
-                  return <Text style={[s.fieldHint, { color }, info.level === 'hard' && { fontWeight: '600' }]}>{info.text}</Text>;
-                })()}
+              {busyLine(d.vehicle, 'vehicle')}
             </>
           ) : (
             <>
@@ -5556,6 +6036,7 @@ export default function SiteItemCheckScreen() {
                     <Text style={[s.selectText, !car.vehicle && s.placeholder]}>{car.vehicle ? carLabel(car.vehicle) : 'เลือกรถ'}</Text>
                     <Ionicons name="chevron-down" size={15} color={C.muted} />
                   </TouchableOpacity>
+                  {busyLine(car.vehicle, 'x:' + i + ':vehicle')}
                 </>
               ) : (
                 <>
@@ -5663,7 +6144,7 @@ export default function SiteItemCheckScreen() {
           value={curVal}
           searchable
           onPick={(v) => {
-            setVal(v);
+            pickVehicle(v);
             setChoice('');
           }}
           onClose={() => setChoice('')}
@@ -5759,6 +6240,104 @@ export default function SiteItemCheckScreen() {
           {lines.length ? rowsOut : <Text style={s.emptySmall}>ไม่มีของค้างแล้ว</Text>}
           {!!lines.length && <Text style={s.sheetSum}>{'รวม ' + number + ' รายการ' + (subCount ? ' · รายการย่อย ' + subCount + ' แถว' : '')}</Text>}
           {dirty && <Text style={s.sheetDirty}>มีตัวเลขที่ยังไม่บันทึก ใบเช็คนี้คิดจากตัวเลขที่เห็นในหน้าตอนนี้</Text>}
+        </ScrollView>
+      </SheetModal>
+    );
+  }
+
+  /** พิมพ์รายการครบ (เหมือน renderDoneSheet ของเว็บ): เลือกครบทุกรอบ/เฉพาะรอบ ในหน้าต่างได้ · ไม่ใช่ใบเช็คของรอบ ไม่ลงว่าพิมพ์แล้ว */
+  function renderDoneSheet() {
+    if (doneSheet === null || !b) return null;
+    const all = b.doneLines(0);
+    const rounds = ROUNDS.filter((round) => all.some((l) => doneAt(l.tr) === round));
+    const pickRound = rounds.includes(doneSheet) ? doneSheet : 0;
+    const lines = b.doneLines(pickRound);
+    let number = 0;
+    let section = 'goods';
+    const subCount = lines.filter((l) => l.isSub).length;
+    const rowsOut: ReactNode[] = [];
+    lines.forEach((line, idx) => {
+      if (line.sec !== section) {
+        section = line.sec;
+        rowsOut.push(
+          <View key={'sec' + idx} style={s.sheetSecWrap}>
+            <Text style={s.sheetSec}>รายการนอก ปร.</Text>
+          </View>
+        );
+      }
+      if (!line.isSub) number++;
+      const v = b.doneCells(line.tr, pickRound);
+      const detail = line.isSub ? (line.parentName ? 'ย่อยของ ' + line.parentName : '') : v.detail;
+      rowsOut.push(
+        <View key={'l' + idx} style={[s.sheetRow, line.isSub && { backgroundColor: '#FAFBFE' }]}>
+          <Text style={s.sheetNo}>{line.isSub ? '' : number}</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={s.sheetName}>
+              {line.isSub ? '↳ ' : ''}
+              {v.name}
+            </Text>
+            {!!detail && <Text style={s.sheetDetail}>{detail}</Text>}
+            <Text style={s.sheetDetail}>{v.by}</Text>
+            {!!v.note && <Text style={s.sheetMemo}>{v.note}</Text>}
+          </View>
+          <View style={{ width: 96, alignItems: 'flex-end' }}>
+            <Text style={[s.sheetQty, { width: 'auto' }]}>
+              {fmt(v.sent)}
+              {v.unit}
+            </Text>
+            <Text style={s.sheetDetail}>
+              จำนวน {fmt(v.qty)}
+              {pickRound && Math.abs(v.total - v.sent) >= 0.005 ? ' · รวม ' + fmt(v.total) : ''}
+            </Text>
+          </View>
+        </View>
+      );
+    });
+    const basis = pickRound
+      ? 'รายการที่ยอดส่งครบในรอบ ' + pickRound + ' · ส่งรอบนี้ = จำนวนขึ้นรถรอบ ' + pickRound + ' · รวม = ส่งแล้วทุกรอบ หักของตีกลับ · ใช้ค่าที่บันทึกแล้ว'
+      : 'รายการที่ยอดส่งครบแล้วทุกรอบ · ส่งแล้ว = ทุกรอบรวมกัน หักของตีกลับ · ใช้ค่าที่บันทึกแล้ว';
+    const title = pickRound ? 'รายการที่ครบ รอบ ' + pickRound + (b.rounds[pickRound].do ? ' · ใบส่ง ' + b.rounds[pickRound].do : '') : 'รายการที่ครบแล้ว ทุกรอบ';
+    const sum = lines.length ? 'รวม ' + number + ' รายการ' + (subCount ? ' · รายการย่อย ' + subCount + ' แถว' : '') : '';
+    return (
+      <SheetModal
+        visible
+        onClose={() => setDoneSheet(null)}
+        title={title}
+        sub={[b.project.customer, 'หน้างาน ' + b.project.site + (b.project.company ? ' · ' + b.project.company.name : '')].filter(Boolean).join('\n')}
+        insetsTop={insets.top}
+        insetsBottom={insets.bottom}
+        footer={
+          <View style={s.sheetActions}>
+            <TouchableOpacity style={[s.btn, s.btnGhost]} onPress={() => setDoneSheet(null)}>
+              <Text style={[s.btnText, { color: C.text }]}>ปิด</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[s.btn, s.btnPrimary, !lines.length && { opacity: 0.5 }]}
+              disabled={!lines.length}
+              onPress={() => shareHtml(doneHtml(b, pickRound, title, basis, sum), 'done_' + b.project.site + (pickRound ? '_r' + pickRound : ''), title)}
+            >
+              <Ionicons name="print" size={16} color="#fff" />
+              <Text style={[s.btnText, { color: '#fff' }]}>พิมพ์ / แชร์</Text>
+            </TouchableOpacity>
+          </View>
+        }
+      >
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={s.whoTabs}>
+          {[0, ...rounds].map((r) => (
+            <TouchableOpacity key={r} style={[s.whoTab, pickRound === r && { backgroundColor: C.primary, borderColor: C.primary }]} onPress={() => setDoneSheet(r)}>
+              <Text style={[s.whoTabText, { color: pickRound === r ? '#fff' : C.soft }]}>
+                {r ? 'ครบรอบ ' + r + ' (' + all.filter((l) => doneAt(l.tr) === r).length + ')' : 'ครบทุกรอบ (' + all.length + ')'}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+        <ScrollView contentContainerStyle={{ paddingBottom: 12 }}>
+          <View style={s.basis}>
+            <Text style={s.basisText}>{basis}</Text>
+          </View>
+          {lines.length ? rowsOut : <Text style={s.emptySmall}>{pickRound ? 'ยังไม่มีรายการที่ครบรอบ ' + pickRound : 'ยังไม่มีรายการที่ครบ'}</Text>}
+          {!!sum && <Text style={s.sheetSum}>{sum}</Text>}
+          {dirty && <Text style={s.sheetDirty}>มีตัวเลขที่ยังไม่บันทึก ใบนี้ใช้ค่าที่บันทึกแล้ว</Text>}
         </ScrollView>
       </SheetModal>
     );
@@ -5863,14 +6442,15 @@ export default function SiteItemCheckScreen() {
   function renderPhoto() {
     if (!photo || !b) return null;
     const { tr, round } = photo;
-    const locked = b.roundFrozen(round);
+    const viewOnly = round !== roundView.shown; // เลือกดูรอบอื่นอยู่ = ดูรูปอย่างเดียว
+    const locked = viewOnly || b.roundFrozen(round);
     const edit = b.photoEditOf(tr, round);
     const total = b.photoTotal(tr, round);
     const busy = b.photoBusy;
     const full = locked || busy || total >= b.photoMax;
     const left = b.photoMax - total;
     const msg = locked
-      ? b.frozenText(round) + ' ดูรูปได้อย่างเดียว'
+      ? (b.roundFrozen(round) || !viewOnly ? b.frozenText(round) : 'กำลังดูรอบ ' + round + ' อย่างเดียว' + (b.canEditRound ? ' · แก้ได้ที่ปุ่มแก้ไขในกล่องสถานะจัดงาน' : '')) + ' ดูรูปได้อย่างเดียว'
       : busy
         ? 'กำลังบันทึกรูป...'
         : photo.note ||
@@ -5883,7 +6463,7 @@ export default function SiteItemCheckScreen() {
               : total
                 ? 'บันทึกแล้ว · ถ่ายต่อได้อีก ' + left + ' รูป'
                 : 'ถ่ายรูปแล้วบันทึกทันที');
-    const imgUrl = (path: string) => (path.startsWith('file:') || path.startsWith('content:') || path.startsWith('http') ? path : API_BASE + '/' + path);
+    const imgUrl = photoUrl;
     return (
       <SheetModal
         visible
@@ -5922,7 +6502,7 @@ export default function SiteItemCheckScreen() {
                   </TouchableOpacity>
                 )}
                 <Text style={s.photoCap} numberOfLines={2}>
-                  {del ? 'จะลบตอนบันทึก' : [ph.by, ph.at ? thaiDateTime(ph.at) : ''].filter(Boolean).join(' · ')}
+                  {del ? 'จะลบตอนบันทึก' : [ph.from ? 'ยกมาจากรอบ ' + ph.from : '', ph.by, ph.at ? thaiDateTime(ph.at) : ''].filter(Boolean).join(' · ')}
                 </Text>
               </View>
             );
@@ -6233,6 +6813,18 @@ export default function SiteItemCheckScreen() {
       {renderPicker()}
       {renderShorts()}
       <ChoiceModal
+        visible={roundOpen}
+        title="เลือกดูตามรอบ"
+        options={roundChoices}
+        value={roundChoice}
+        onPick={(v) => {
+          setRoundPick(v === 'all' ? (tab === 'done' && roundPick === 'auto' ? 'auto' : 'all') : v === 'auto' ? 'auto' : Number(v));
+          setRoundOpen(false);
+        }}
+        onClose={() => setRoundOpen(false)}
+      />
+      {renderDoneSheet()}
+      <ChoiceModal
         visible={sortOpen}
         title="เรียงลำดับ"
         options={[
@@ -6366,10 +6958,12 @@ function sheetHtml(b: Board, round: number) {
       const detail = line.isSub ? (line.parentName ? 'ย่อยของ ' + line.parentName : '') : (tr as Row).partsText;
       const unit = line.isSub ? (tr as Sub).unit.trim() : (tr as Row).unit;
       const bills = line.isSub ? [] : b.sheetBills(tr as Row, round);
-      const back = line.isSub ? [] : (tr as Row).back;
+      const back = line.isSub ? [] : realBacks((tr as Row).back);
+      const sup = line.isSub ? 0 : (tr as Row).sup;
       const u = unit && unit !== '-' ? ' ' + unit : '';
       const memo =
         (tr.note.trim() ? '<div>' + esc(tr.note.trim()) + '</div>' : '') +
+        (sup > 0 ? '<div><b>' + esc('ส่งหน้างานแล้ว ' + fmt(sup) + u) + '</b></div>' : '') +
         back.map(([from, label, qty]) => '<div><b>' + esc(label + ' ' + fmt(qty) + u) + '</b> จากรอบ ' + from + '</div>').join('') +
         bills.map((bill) => '<div><b>' + esc(bill.no) + '</b> <strong>' + esc(bill.when) + '</strong>' + esc([bill.cond, bill.qty].filter(Boolean).map((p) => ' · ' + p).join('')) + '</div>').join('');
       out +=
@@ -6385,6 +6979,38 @@ function sheetHtml(b: Board, round: number) {
     '<p>' + esc(SHEET_BASIS) + '</p><p>' + esc(b.project.customer) + '</p><p>หน้างาน ' + esc(b.project.site) + (b.project.company ? ' · ' + esc(b.project.company.name) : '') + '</p>' + (meta ? '<p>' + esc(meta) + '</p>' : '') +
     '<table><thead><tr><th>#</th><th>รายการ</th><th>ค้าง</th><th>จำนวนที่ส่ง<br>ในรอบนี้</th><th>ครบ</th><th>หมายเหตุ</th></tr></thead><tbody>' + rows + '</tbody></table>' +
     '<p>รวม ' + number + ' รายการ</p><script>setTimeout(function(){window.print&&window.print()},400)</script></body></html>'
+  );
+}
+
+// ใบรายการครบเป็น HTML (แชร์ไปเปิดพิมพ์) — รายการเดียวกับหน้าต่างพิมพ์รายการครบ
+function doneHtml(b: Board, pick: number, title: string, basis: string, sum: string) {
+  const esc = (v: string) => v.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);
+  let number = 0;
+  let section = 'goods';
+  const rows = b
+    .doneLines(pick)
+    .map((line) => {
+      let out = '';
+      if (line.sec !== section) {
+        section = line.sec;
+        out += '<tr class="sec"><td colspan="6">รายการนอก ปร.</td></tr>';
+      }
+      if (!line.isSub) number++;
+      const v = b.doneCells(line.tr, pick);
+      const detail = line.isSub ? (line.parentName ? 'ย่อยของ ' + line.parentName : '') : v.detail;
+      out +=
+        '<tr' + (line.isSub ? ' class="sub"' : '') + '><td class="n">' + (line.isSub ? '' : number) + '</td><td>' + (line.isSub ? '↳ ' : '') + esc(v.name) + (detail ? '<small>' + esc(detail) + '</small>' : '') +
+        '</td><td class="q">' + fmt(v.qty) + esc(v.unit) + '</td><td class="q">' + fmt(v.sent) + esc(v.unit) + (pick && Math.abs(v.total - v.sent) >= 0.005 ? '<small>รวม ' + fmt(v.total) + esc(v.unit) + '</small>' : '') +
+        '</td><td class="b">รอบ ' + v.round + '</td><td class="m">' + (v.note ? '<div>' + esc(v.note) + '</div>' : '') + '<small>' + esc(v.by) + '</small></td></tr>';
+      return out;
+    })
+    .join('');
+  return (
+    '<!doctype html><html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + esc(title) + '</title>' +
+    '<style>body{font-family:Tahoma,sans-serif;margin:16px;color:#111}h1{font-size:18px;margin:0 0 4px}p{margin:2px 0;font-size:12px}table{width:100%;border-collapse:collapse;margin-top:8px;font-size:12px}th,td{border:1px solid #999;padding:4px;vertical-align:top}th{background:#eee}td small{display:block;color:#555}.n{width:28px;text-align:center}.q{width:80px;text-align:right;white-space:nowrap}.b{width:52px;text-align:center}.m{width:30%}.sec td{background:#fdf1d8;font-weight:bold}.sub td{background:#fafafa}</style></head><body>' +
+    '<h1>' + esc(title) + '</h1><p>' + esc(basis) + '</p><p>' + esc(b.project.customer) + '</p><p>หน้างาน ' + esc(b.project.site) + (b.project.company ? ' · ' + esc(b.project.company.name) : '') + '</p>' +
+    '<table><thead><tr><th>#</th><th>รายการ</th><th>จำนวน</th><th>' + (pick ? 'ส่งรอบนี้' : 'ส่งแล้ว') + '</th><th>ครบรอบ</th><th>หมายเหตุ</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+    '<p>' + esc(sum) + '</p><script>setTimeout(function(){window.print&&window.print()},400)</script></body></html>'
   );
 }
 
@@ -6542,11 +7168,22 @@ const s = StyleSheet.create({
   segPill: { position: 'absolute', top: SEG_PAD, bottom: SEG_PAD, left: SEG_PAD, borderRadius: 12, backgroundColor: '#fff', boxShadow: '0 1px 2px rgba(30,45,90,0.08), 0 4px 10px rgba(30,45,90,0.10)' },
   segItem: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
   segText: { fontSize: 13, fontWeight: '800', color: C.muted },
+  segTall: { height: 58 }, // 4 แท็บขึ้นไป: เลขอยู่ใต้ชื่อ ไม่ล้นจอแคบ
+  segItemTall: { flexDirection: 'column', gap: 1 },
   segCount: { minWidth: 22, alignItems: 'center', borderRadius: 50, backgroundColor: 'rgba(255,255,255,0.7)', paddingHorizontal: 6, paddingVertical: 1 },
   segCountText: { fontSize: 11.5, fontWeight: '900', color: C.soft, ...TABULAR },
   searchBox: { height: 46, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#fff', borderWidth: 1, borderColor: C.line, borderRadius: 14, paddingHorizontal: 12 },
   searchInput: { flex: 1, minWidth: 0, color: C.text, fontSize: 14, padding: 0 },
   toolRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  toolsAll: { fontSize: 12, fontWeight: '800', color: C.primary },
+  // แท็บจัด: จัดแล้ว / ค้างจัด · เลือกดูตามรอบ
+  packView: { flexDirection: 'row', gap: 8 },
+  packBtn: { flex: 1, alignItems: 'center', borderWidth: 1.5, borderColor: C.line, borderRadius: 13, paddingVertical: 10, backgroundColor: '#fff' },
+  packBtnOn: { borderColor: C.primary, backgroundColor: C.primarySoft },
+  packBtnText: { fontSize: 13, fontWeight: '800', color: C.soft },
+  roundSel: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1.5, borderColor: C.line, borderRadius: 14, paddingHorizontal: 12, backgroundColor: '#fff' },
+  roundSelOn: { borderColor: C.primary, backgroundColor: C.primarySoft },
+  roundSelText: { flex: 1, fontSize: 13.5, fontWeight: '800', color: C.text },
   toolBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 50, borderWidth: 1, borderColor: C.primaryLine, paddingHorizontal: 12, paddingVertical: 7, backgroundColor: '#fff' },
   toolBtnOn: { backgroundColor: C.primary, borderColor: C.primary },
   toolBtnText: { fontSize: 12, fontWeight: '800', color: C.primary },
@@ -6646,6 +7283,21 @@ const s = StyleSheet.create({
   poLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   poNo: { fontSize: 12, fontWeight: '900', color: C.text, ...TABULAR },
   poSrc: { flexShrink: 1, fontSize: 11.5, fontWeight: '600', color: C.text },
+  carryTag: { fontSize: 11.5, fontWeight: '700', color: C.warn },
+  supLine: { fontSize: 12, fontWeight: '800', color: C.ok },
+  lineQty: { flex: 1, fontSize: 12.5, color: C.soft, fontWeight: '600' },
+  lineNum: { fontSize: 14.5, fontWeight: '900', color: C.text, ...TABULAR },
+  lineStatus: { fontSize: 12, color: C.soft, fontWeight: '600' },
+  thumbs: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  thumb: { width: 52, height: 52, borderRadius: 10, backgroundColor: C.track },
+  // ปุ่มแยก: รายการที่รวมอยู่ในบรรทัด
+  memBox: { gap: 8, backgroundColor: C.surface2, borderRadius: 14, padding: 10 },
+  memRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  memNo: { width: 18, paddingTop: 10, fontSize: 12, fontWeight: '800', color: C.muted, textAlign: 'right', ...TABULAR },
+  memName: { minHeight: 40, borderWidth: 1.5, borderColor: C.line, borderRadius: 11, paddingHorizontal: 10, paddingVertical: 7, fontSize: 13.5, color: C.text, backgroundColor: '#fff' },
+  memMeta: { fontSize: 11.5, color: C.soft },
+  memHint: { fontSize: 11.5, color: C.muted },
+  addSubRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 14 },
   closedPack: { marginTop: 4, fontSize: 12, fontWeight: '700', color: C.warn },
   poCond: { fontSize: 11.5, fontWeight: '700' },
   poQty: { marginLeft: 'auto', fontSize: 11.5, color: C.soft, fontWeight: '600' },
