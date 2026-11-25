@@ -8,7 +8,10 @@
  *   ส่งจริง = กรอก (เริ่มที่ยอดเต็ม) · ตีกลับ = กรอกเอง (กลับคลัง / ส่งซ่อมร้านนอก + ชื่อร้าน) · ขาด = คิดให้อัตโนมัติ แก้ไม่ได้
  *   ติ๊กรายการที่ส่งรอบนี้ (ใบเดียวไปหลายคัน): ไม่ติ๊ก = ยังรอส่ง คันอื่น/รอบหน้าบันทึกต่อได้ · ติ๊กรายการหลัก = รายการย่อยที่ตามมาติ๊กด้วย
  *   รายการที่หน้าเช็คของส่งรับทราบของขาดแล้ว = ล็อกจำนวน (เพิ่มรูปได้)
- * รูปรวมต่อหน้างาน: ส่งของ · ของตีกลับ (มีตีกลับ ต้องมีตอนบันทึกครั้งแรก) · ของขาด (มีขาด ต้องมีรูปของขาดอย่างน้อย 1 รูป รวม/รายรายการ) · งานเพิ่มเติม
+ * รับของคืน / นำกลับ (เว็บ 23 พ.ย. 69 "เอาไว้บนสุดของบันทึกส่งของ กดหน้าเดียวกัน"): ติ๊กบนสุดของฟอร์ม บันทึกพร้อมส่งของ (returns_data)
+ *   รายการห้ามส่งต้องติ๊กนำกลับก่อนบันทึก · ฟอร์มแก้ไขเอาติ๊กออก = ยกเลิกรับคืน · ลืมติ๊กตอนบันทึก ติ๊กย้อนหลังในฟอร์มแก้ไขของใบล่าสุดได้
+ * ฟอร์มแก้ไข: เริ่มติ๊กทุกรายการ เอาติ๊กออก = กลับเป็นรอส่ง (unsend_ids) · คลังรับของตีกลับแล้ว/รับทราบของขาดแล้ว = ล็อกติ๊ก
+ * รูปรวมต่อหน้างาน: ส่งของ (บังคับอย่างน้อย 1 รูป) · ของตีกลับ (มีตีกลับ ต้องมีตอนบันทึกครั้งแรก) · ของขาด (มีขาด ต้องมีรูปของขาดอย่างน้อย 1 รูป รวม/รายรายการ) · งานเพิ่มเติม
  * หน้ารายการ: แถวไม่มีรูปย่อ ปุ่มเล็ก "รูปจัดของ N / รูปของขาด N" กดดูรูปใหญ่ · หลักฐานการส่ง (รูปรวม) แสดงครั้งเดียวต่อหน้างาน
  * ไม่ใช้ไอคอนประดับ (ตัวอักษร + สีบอกสถานะ)
  */
@@ -58,7 +61,10 @@ type Line = {
   missing_group_image: string | null;
   missing_acked: boolean;
   missing_ack_by: string;
+  return_received?: number; // คลังรับของตีกลับของบรรทัดนี้แล้ว (ฟอร์มแก้ไขเอาติ๊กออกไม่ได้)
 };
+/** รับคืน 1 แถวในฟอร์ม (data-returns ของเว็บ) */
+type RetState = { id: number; name: string; unit: string; reason: string; must: boolean; late: boolean; max: number; qty: string; on: boolean; wasPicked: boolean; by: string };
 type Photo = { src: string; cap: string };
 type ExtraPhoto = { src: string; by: string; at: string };
 type ExtraSub = { id: number; name: string; qty: number; unit: string; parent: string; photos: ExtraPhoto[] };
@@ -68,6 +74,7 @@ type FormState = {
   edit: boolean;
   ids: number[];
   lines: Record<number, LineState>;
+  rets: RetState[];
   proof: string[];
   back: string[];
   miss: string[];
@@ -250,11 +257,11 @@ export default function DriverConfirmItems() {
   const [refreshing, setRefreshing] = useState(false);
 
   // รับของคืนจากหน้างาน (ขากลับ) ที่ขึ้นในใบนี้ (get_delivery_detail → returns · เว็บ driver_confirm_items.php เหมือนกัน)
-  const [doReturns, setDoReturns] = useState<{ pickable: boolean; list: any[] }>({ pickable: false, list: [] });
+  const [doReturns, setDoReturns] = useState<{ project_id?: number; pickable: boolean; list: any[] }>({ pickable: false, list: [] });
   const [pickReturn, setPickReturn] = useState<{ id: number; label: string; max: number; qty: string; busy: boolean; error: string } | null>(null);
 
   const fetchDeliveryDetail = () => {
-    return fetch(`${API_BASE}/api_mobile.php?action=get_delivery_detail&do_no=${encodeURIComponent(String(do_no))}`)
+    return fetch(`${API_BASE}/api_mobile.php?action=get_delivery_detail&late=1&do_no=${encodeURIComponent(String(do_no))}`)
       .then((res) => res.json())
       .then((json) => {
         setRows(Array.isArray(json.data) ? json.data : []);
@@ -296,20 +303,23 @@ export default function DriverConfirmItems() {
   // ---------- รับของคืน: ห้ามส่ง/ต้องนำกลับ (must) การ์ดบนสุด · ที่เหลือการ์ดท้ายหน้า ----------
   const mustReturns = doReturns.list.filter((r: any) => r.must);
   const otherReturns = doReturns.list.filter((r: any) => !r.must);
+  // หน้างานของรับคืนมีรายการในใบ (มีฟอร์ม) = ติ๊กในฟอร์มบันทึกส่งของ/แก้ไข · ไม่มี (บรรทัดถูกลบหมด) = ปุ่มรับคืนแยกแบบเดิม
+  const returnsKey = projects.find((p) => p.rows.some((r) => Number(r.project_id) === Number(doReturns.project_id)))?.key || "";
+  const reasonText = (reason: string) => (reason === "deleted" ? "ลบรายการแล้ว" : reason === "cancel" ? "ยกเลิกรายการ" : "แก้จำนวนลด");
   const renderReturnRow = (r: any) => {
     const picked = r.status === "picked";
     const qty = Number(picked ? r.picked_qty : r.qty) || 0;
     const qtyText = String(Math.round(qty * 100) / 100);
-    const state = picked ? " · รับคืนแล้ว โดย " + r.picked_by : r.must ? " · นำกลับ" : " · รอรับคืน";
+    const state = picked ? " · รับคืนแล้ว โดย " + r.picked_by : r.must ? " · นำกลับ" : r.late ? " · ยังไม่ได้รับคืน ติ๊กย้อนหลังได้ที่ปุ่มแก้ไข" : " · รอรับคืน";
     return (
       <View key={r.id} style={[s.returnRow, picked && { opacity: 0.65 }]}>
         <View style={{ flex: 1, gap: 2 }}>
           <Text style={s.returnName}>
             {r.name} <Text style={[s.returnQty, picked && { color: "#059669" }]}>{qtyText} {r.unit}</Text>
           </Text>
-          <Text style={s.returnMeta}>{(r.reason === "deleted" ? "ลบรายการแล้ว" : r.reason === "cancel" ? "ยกเลิกรายการ" : "แก้จำนวนลด") + state}</Text>
+          <Text style={s.returnMeta}>{reasonText(r.reason) + state}</Text>
         </View>
-        {!picked && doReturns.pickable && (
+        {!picked && doReturns.pickable && !returnsKey && (
           <TouchableOpacity
             style={s.returnBtn}
             onPress={() => setPickReturn({ id: Number(r.id), label: r.name + " (" + r.unit + ")", max: qty, qty: qtyText, busy: false, error: "" })}
@@ -325,11 +335,20 @@ export default function DriverConfirmItems() {
 
   // ---------- ฟอร์มบันทึกส่งของ (ต่อหน้างาน) ----------
   const openForm = (project: Project, edit: boolean) => {
-    // รายการถูกลบหลังขึ้นรถ (ห้ามส่ง ต้องนำกลับ · เว็บ 21 พ.ย. 69): กดรับคืนให้ครบก่อนจึงบันทึกส่งของได้ (เซิร์ฟเวอร์ตรวจซ้ำ)
-    if (!edit && doReturns.list.some((r: any) => r.must)) {
+    // รับคืนของหน้างานนี้ติ๊กในฟอร์ม · มีรับคืนแต่ไม่มีฟอร์มของหน้างานนั้น = กดรับคืนแยกให้ครบก่อน (เซิร์ฟเวอร์ตรวจซ้ำ)
+    if (!edit && !returnsKey && doReturns.list.some((r: any) => r.must)) {
       Alert.alert("ยังมีรายการห้ามส่ง", "กด \"รับคืนแล้ว\" รายการที่ถูกลบให้ครบก่อน จึงบันทึกส่งของได้");
       return;
     }
+    // รอรับคืนเริ่มไม่ติ๊ก (ต้องติ๊กเอง) · รับคืนแล้วเริ่มติ๊ก (เอาออก = ยกเลิกรับคืน)
+    const rets: RetState[] = (project.key === returnsKey ? doReturns.list : []).map((r: any) => {
+      const picked = r.status === "picked";
+      const max = round2(picked ? r.picked_qty : r.qty);
+      return {
+        id: Number(r.id), name: String(r.name || ""), unit: String(r.unit || ""), reason: String(r.reason || ""), must: !picked && !!r.must, late: !picked && !!r.late,
+        max, qty: fmt(max), on: picked, wasPicked: picked, by: [r.picked_by, thaiWhen(r.picked_at)].filter(Boolean).join(" "),
+      };
+    });
     const target = project.rows.filter((r) => (edit ? r.delivery_status !== PENDING : r.delivery_status === PENDING));
     const lines: Record<number, LineState> = {};
     target.forEach((r) => {
@@ -337,7 +356,7 @@ export default function DriverConfirmItems() {
       const a = edit ? Math.min(ln.max_qty, ln.actual_qty) : ln.max_qty;
       const b = edit ? Math.min(round2(ln.max_qty - a), ln.returned_qty) : 0;
       lines[ln.id] = {
-        on: edit, // บันทึกครั้งแรกเริ่มไม่ติ๊ก (ใบเดียวหลายคัน) · แก้ไข = ทุกรายการ ไม่มีช่องติ๊ก
+        on: edit, // บันทึกครั้งแรกเริ่มไม่ติ๊ก (ใบเดียวหลายคัน) · แก้ไขเริ่มติ๊กทุกรายการ เอาติ๊กออก = กลับเป็นรอส่ง
         a: fmt(a),
         b: b ? fmt(b) : "0",
         type: ln.return_type,
@@ -354,6 +373,7 @@ export default function DriverConfirmItems() {
         edit,
         ids: target.map((r) => Number(r.id)),
         lines,
+        rets,
         proof: union((ln) => ln.proof_image),
         back: union((ln) => ln.damaged_image),
         miss: union((ln) => ln.missing_group_image),
@@ -383,6 +403,15 @@ export default function DriverConfirmItems() {
     setForms((prev) => (prev[key] ? { ...prev, [key]: fn(prev[key]) } : prev));
   const patchLine = (key: string, id: number, change: Partial<LineState>) =>
     patchForm(key, (f) => ({ ...f, error: "", lines: { ...f.lines, [id]: { ...f.lines[id], ...change } } }));
+
+  // ฟอร์มแก้ไข: เอาติ๊กออกไม่ได้เพราะอะไร ('' = เอาออกได้ · เซิร์ฟเวอร์ตรวจซ้ำ dci_unsend_check)
+  const lockOf = (f: FormState, ln: Line) => (!f.edit ? "" : ln.missing_acked ? "หน้าเช็คของส่งรับทราบของขาดแล้ว" : Number(ln.return_received) > 0 ? "คลังรับของตีกลับแล้ว" : "");
+  const patchRet = (key: string, id: number, change: Partial<RetState>) =>
+    patchForm(key, (f) => ({ ...f, error: "", rets: f.rets.map((r) => (r.id === id ? { ...r, ...change } : r)) }));
+  const retQty = (r: RetState) => {
+    const n = parseNum(r.qty);
+    return n == null || Number.isNaN(n) ? 0 : Math.min(n, r.max);
+  };
 
   // ติ๊ก/เอาติ๊กออกทีละรายการ · รายการย่อยระดับเดียวกับรายการหลัก ติ๊กแยกกัน (เว็บ 21 พ.ย. 69 "จัดส่งไม่สนเรื่องย่อย")
   const toggleLine = (_project: Project, key: string, id: number, on: boolean) =>
@@ -483,8 +512,13 @@ export default function DriverConfirmItems() {
 
   // ตรวจก่อนบันทึก (เหมือนเว็บ) → ข้อความผิด หรือ "" = ผ่าน
   const checkForm = (project: Project, f: FormState): string => {
+    for (const r of f.rets) {
+      if (r.must && !r.on) return "รายการห้ามส่ง ติ๊กนำกลับก่อนจึงบันทึกได้: " + r.name;
+      if (r.on && !r.wasPicked && !(retQty(r) > 0)) return "ใส่จำนวนรับคืนให้ถูกต้อง: " + r.name;
+    }
     const on = f.ids.filter((id) => f.lines[id].on);
-    if (!on.length) return "ติ๊กรายการที่ส่งรอบนี้อย่างน้อย 1 รายการ";
+    // ฟอร์มแก้ไขเอาติ๊กออกหมดได้ (ทุกรายการกลับเป็นรอส่ง)
+    if (!on.length && !f.edit) return "ติ๊กรายการที่ส่งรอบนี้อย่างน้อย 1 รายการ";
     let anyBack = false;
     const missIds: number[] = [];
     for (const id of on) {
@@ -501,6 +535,7 @@ export default function DriverConfirmItems() {
       }
       if ((missOf(st, ln) || 0) > 0) missIds.push(id);
     }
+    if (on.length && !f.proof.length) return "ถ่ายรูปรวมส่งของสำเร็จอย่างน้อย 1 รูป";
     if (anyBack && !f.edit && !f.back.length) return "มีของตีกลับ ถ่ายรูปรวมของตีกลับอย่างน้อย 1 รูป";
     if (missIds.length && !f.miss.length && !missIds.some((id) => f.lines[id].miss.length)) return "มีของขาด ถ่ายรูปของขาดในรายการที่ขาดอย่างน้อย 1 รูป";
     const newFiles = [f.proof, f.back, f.miss, f.work, ...missIds.map((id) => f.lines[id].miss)].reduce((n, list) => n + list.filter((u) => !isKept(u)).length, 0);
@@ -514,12 +549,32 @@ export default function DriverConfirmItems() {
     const err = checkForm(project, f);
     if (err) return patchForm(project.key, (x) => ({ ...x, error: err }));
     const on = f.ids.filter((id) => f.lines[id].on);
-    const left = f.ids.length - on.length;
-    Alert.alert(
-      left > 0 ? `บันทึก ${on.length} รายการที่ติ๊ก` : f.edit ? "บันทึกการแก้ไข?" : "บันทึกส่งของหน้างานนี้?",
-      left > 0 ? `อีก ${left} รายการที่ไม่ติ๊กยังเป็นรอส่ง (คันอื่น/รอบหน้าบันทึกต่อได้)` : "ตรวจจำนวนและรูปครบแล้วกดบันทึก",
-      [{ text: left > 0 ? "กลับไปติ๊ก" : "ยกเลิก", style: "cancel" }, { text: "บันทึก", onPress: () => send(project, f, on) }]
-    );
+    const offLines = f.ids.length - on.length;
+    const go = () => {
+      const off = f.ids.filter((id) => !f.lines[id].on);
+      if (off.length && f.edit) {
+        Alert.alert(`เอาติ๊กออก ${off.length} รายการ`, off.map((id) => lineOf(project.rows.find((r) => Number(r.id) === id)).name).join(", ") + " · กลับเป็นรอส่ง (ยังไม่ได้ส่ง)", [
+          { text: "กลับไปแก้", style: "cancel" },
+          { text: "บันทึก", style: "destructive", onPress: () => send(project, f, on) },
+        ]);
+        return;
+      }
+      Alert.alert(
+        offLines > 0 ? `บันทึก ${on.length} รายการที่ติ๊ก` : f.edit ? "บันทึกการแก้ไข?" : "บันทึกส่งของหน้างานนี้?",
+        offLines > 0 ? `อีก ${offLines} รายการที่ไม่ติ๊กยังเป็นรอส่ง (คันอื่น/รอบหน้าบันทึกต่อได้)` : "ตรวจจำนวนและรูปครบแล้วกดบันทึก",
+        [{ text: offLines > 0 ? "กลับไปติ๊ก" : "ยกเลิก", style: "cancel" }, { text: "บันทึก", onPress: () => send(project, f, on) }]
+      );
+    };
+    // เอาติ๊กรับคืนออก = ยกเลิกรับคืน · ถามก่อน
+    const undo = f.rets.filter((r) => r.wasPicked && !r.on);
+    if (undo.length) {
+      Alert.alert(`ยกเลิกรับคืน ${undo.length} รายการ`, undo.map((r) => r.name).join(", ") + " · ของกลับไปรอรับรอบถัดไป", [
+        { text: "กลับไปแก้", style: "cancel" },
+        { text: "ยกเลิกรับคืน", style: "destructive", onPress: go },
+      ]);
+      return;
+    }
+    go();
   };
 
   const send = async (project: Project, f: FormState, on: number[]) => {
@@ -554,6 +609,11 @@ export default function DriverConfirmItems() {
     );
     // ทุกรายการที่ฟอร์มเห็น (รวมที่ไม่ติ๊ก) ให้เซิร์ฟเวอร์เช็คว่าใบไม่ถูกแก้/เพิ่มบรรทัดหลังเปิดหน้า
     form.append("items_seen", JSON.stringify(f.ids.map((id) => ({ log_id: id, max_qty: lineById(id).max_qty }))));
+    form.append("require_proof", "1"); // บังคับรูปรวมส่งของสำเร็จ (เหมือนเว็บ)
+    // ฟอร์มแก้ไข: เอาติ๊กออก = บรรทัดกลับเป็นรอส่ง
+    if (f.edit) form.append("unsend_ids", JSON.stringify(f.ids.filter((id) => !f.lines[id].on)));
+    // รับคืนที่ฟอร์มเห็นทั้งหมด (ติ๊ก/ไม่ติ๊ก) · เซิร์ฟเวอร์ตรวจรายการห้ามส่งครบ + รับคืน/ยกเลิกรับคืนพร้อมบันทึกส่งของ
+    if (f.rets.length) form.append("returns_data", JSON.stringify(f.rets.map((r) => ({ id: r.id, on: r.on, qty: r.wasPicked ? r.max : retQty(r) }))));
     form.append("work_note", f.workNote.trim());
     form.append("custom_time", "");
     form.append("role", user.role);
@@ -596,7 +656,7 @@ export default function DriverConfirmItems() {
       }
       if (result && result.status === "success") {
         closeForm(project.key, false);
-        Alert.alert("บันทึกแล้ว", left(f, on) > 0 ? `ที่ไม่ติ๊ก ${left(f, on)} รายการยังรอส่ง` : "บันทึกส่งของหน้างานเรียบร้อย");
+        Alert.alert("บันทึกแล้ว", left(f, on) > 0 ? `ที่ไม่ติ๊ก ${left(f, on)} รายการ${f.edit ? "กลับเป็นรอส่ง" : "ยังรอส่ง"}` : "บันทึกส่งของหน้างานเรียบร้อย");
         fetchDeliveryDetail();
         return;
       }
@@ -626,6 +686,74 @@ export default function DriverConfirmItems() {
     });
     const allOn = on.length === f.ids.length;
     const key = project.key;
+    const mustCount = f.rets.filter((r) => r.must).length;
+    const retsBox = f.rets.length > 0 && (
+      <View style={[s.retBox, mustCount > 0 && s.mustCard]}>
+        <Text style={s.returnTitle}>รับของคืน / นำกลับ · {f.rets.length} รายการ</Text>
+        <Text style={s.mustHint}>{"ติ๊ก = ขึ้นรถกลับแล้ว · ไม่ติ๊ก = รอรอบถัดไป" + (mustCount ? " · แถวแดงห้ามลงหน้างาน ต้องติ๊ก" : "")}</Text>
+        {f.rets.map((r) => {
+          const n = retQty(r);
+          const note =
+            r.wasPicked && !r.on
+              ? "เอาติ๊กออก = ยกเลิกรับคืน ของกลับไปรอรับรอบถัดไป"
+              : r.on && !r.wasPicked && n > 0 && n < r.max
+                ? "รับ " + fmt(n) + " ที่เหลือ " + fmt(r.max - n) + " รอรอบถัดไป"
+                : r.must && !r.on
+                  ? "ห้ามลงหน้างาน ต้องติ๊กนำกลับก่อนจึงบันทึกได้"
+                  : "";
+          const state = r.wasPicked
+            ? " · รับคืนแล้ว" + (r.by ? " โดย " + r.by : "")
+            : r.must
+              ? " · ห้ามลงหน้างาน ต้องนำกลับ"
+              : r.late
+                ? " · ยังไม่ได้รับคืน รับมาแล้วติ๊กย้อนหลังได้"
+                : " · รับของคืนจากหน้างาน";
+          return (
+            <View key={r.id} style={[s.retRow, r.must && !r.on && s.retRowMust]}>
+              <TouchableOpacity
+                style={s.retTop}
+                onPress={() => patchRet(key, r.id, { on: !r.on })}
+                disabled={f.busy}
+                accessibilityRole="checkbox"
+                aria-checked={r.on}
+                accessibilityLabel={(r.wasPicked ? "รับคืนแล้ว " : "รับคืน ") + r.name}
+              >
+                <View style={[s.tick, r.on && s.tickOn]}>
+                  <Text style={s.tickMark}>{r.on ? "✓" : ""}</Text>
+                </View>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={s.returnName}>{r.name || "-"}</Text>
+                  <Text style={s.returnMeta}>{reasonText(r.reason) + state}</Text>
+                </View>
+              </TouchableOpacity>
+              <View style={s.retQtyRow}>
+                {r.wasPicked ? (
+                  <Text style={s.returnQty}>
+                    {fmt(r.max)} {r.unit}
+                  </Text>
+                ) : (
+                  <>
+                    <TextInput
+                      style={[s.retInput, !r.on && { opacity: 0.5 }]}
+                      value={r.qty}
+                      onChangeText={(t) => patchRet(key, r.id, { qty: t.replace(/[^0-9.]/g, "") })}
+                      editable={r.on && !f.busy}
+                      keyboardType="decimal-pad"
+                      selectTextOnFocus
+                      accessibilityLabel={"จำนวนรับคืน " + r.name}
+                    />
+                    <Text style={s.muted}>
+                      / {fmt(r.max)} {r.unit}
+                    </Text>
+                  </>
+                )}
+              </View>
+              {!!note && <Text style={s.retNote}>{note}</Text>}
+            </View>
+          );
+        })}
+      </View>
+    );
     return (
       <View style={s.form}>
         <View style={s.formHead}>
@@ -636,7 +764,7 @@ export default function DriverConfirmItems() {
         </View>
         <View style={s.stats}>
           {[
-            [f.edit ? String(f.ids.length) : `${on.length}/${f.ids.length}`, f.edit ? "รายการ" : "ติ๊กส่ง", "#0f172a"],
+            [`${on.length}/${f.ids.length}`, "ติ๊กส่ง", "#0f172a"],
             [String(stat.full), "ส่งครบ", "#059669"],
             [String(stat.back), "มีตีกลับ", stat.back ? "#ea580c" : "#94a3b8"],
             [String(stat.miss), "มีขาด", stat.miss ? "#dc2626" : "#94a3b8"],
@@ -647,7 +775,12 @@ export default function DriverConfirmItems() {
             </View>
           ))}
         </View>
-        {!f.edit && (
+        {retsBox}
+        {f.edit ? (
+          <View style={s.pickBar}>
+            <Text style={s.pickBarText}>เอาติ๊กออก = กลับเป็นรอส่ง (ยังไม่ได้ส่ง)</Text>
+          </View>
+        ) : (
           <View style={s.pickBar}>
             <Text style={s.pickBarText}>ติ๊กรายการที่ส่งรอบนี้ แล้วกรอกส่งจริง · ไม่ติ๊ก = ยังไม่ส่ง</Text>
             <TouchableOpacity
@@ -677,22 +810,21 @@ export default function DriverConfirmItems() {
           const pct = (n: number) => (ln.max_qty > 0 ? Math.max(0, Math.min(100, (n / ln.max_qty) * 100)) : 0);
           const msg = miss == null ? "กรอกจำนวนส่งจริง" : miss === 0 && b === 0 ? "ส่งครบ" : ["ส่งจริง " + fmt(a || 0), b > 0 ? "ตีกลับ " + fmt(b) : "", miss > 0 ? "ขาด " + fmt(miss) : ""].filter(Boolean).join(" · ") + unitText(ln.unit);
           const locked = ln.missing_acked;
+          const tickLock = lockOf(f, ln);
           return (
             <View key={id} style={[s.fItem, !st.on && s.fItemOff, { borderLeftColor: tone }]}>
               <TouchableOpacity
                 style={s.fTop}
-                activeOpacity={f.edit ? 1 : 0.6}
-                disabled={f.edit}
+                activeOpacity={tickLock ? 1 : 0.6}
+                disabled={!!tickLock || f.busy}
                 onPress={() => toggleLine(project, key, id, !st.on)}
-                accessibilityRole={f.edit ? undefined : "checkbox"}
-                aria-checked={f.edit ? undefined : st.on}
+                accessibilityRole="checkbox"
+                aria-checked={st.on}
                 accessibilityLabel={"ส่งรายการนี้ " + ln.name}
               >
-                {!f.edit && (
-                  <View style={[s.tick, st.on && s.tickOn]}>
-                    <Text style={s.tickMark}>{st.on ? "✓" : ""}</Text>
-                  </View>
-                )}
+                <View style={[s.tick, st.on && s.tickOn, !!tickLock && { opacity: 0.5 }]}>
+                  <Text style={s.tickMark}>{st.on ? "✓" : ""}</Text>
+                </View>
                 <Text style={[s.fName, !st.on && { color: "#64748b", fontWeight: "500" }]}>
                   {ln.name || "-"}
                 </Text>
@@ -702,6 +834,8 @@ export default function DriverConfirmItems() {
                   {!!unitText(ln.unit) && <Text style={s.needUnit}>{unitText(ln.unit)}</Text>}
                 </View>
               </TouchableOpacity>
+              {!!tickLock && <Text style={s.ackNote}>{tickLock} · เอาติ๊กออกไม่ได้</Text>}
+              {f.edit && !st.on && <Text style={s.retNote}>เอาติ๊กออก = กลับเป็นรอส่ง (ยังไม่ได้ส่ง)</Text>}
               {st.on && (
                 <View style={{ marginTop: 10 }}>
                   {locked && <Text style={s.ackNote}>หน้าเช็คของส่งรับทราบของขาดแล้ว{ln.missing_ack_by ? ` (${ln.missing_ack_by})` : ""} · แก้จำนวนไม่ได้ เพิ่มรูปได้</Text>}
@@ -775,7 +909,7 @@ export default function DriverConfirmItems() {
         })}
 
         <Text style={s.secTitle}>รูปถ่าย</Text>
-        <Picker onOpen={openViewer} title="รูปรวมส่งของสำเร็จ" hint="ถ่ายของที่ส่งถึงหน้างาน" tone="#a7f3d0" list={f.proof} onAdd={() => pickImage((u) => patchForm(key, (x) => ({ ...x, proof: [...x.proof, ...u] })))} onRemove={(i) => patchForm(key, (x) => ({ ...x, proof: x.proof.filter((_, j) => j !== i) }))} />
+        <Picker onOpen={openViewer} title="รูปรวมส่งของสำเร็จ (ต้องมี)" hint="ถ่ายของที่ส่งถึงหน้างาน" tone="#a7f3d0" list={f.proof} onAdd={() => pickImage((u) => patchForm(key, (x) => ({ ...x, proof: [...x.proof, ...u] })))} onRemove={(i) => patchForm(key, (x) => ({ ...x, proof: x.proof.filter((_, j) => j !== i) }))} />
         {stat.back > 0 && (
           <Picker onOpen={openViewer} title={"รูปรวมของตีกลับ" + (f.edit ? "" : " (ต้องมี)")} hint="ถ่ายของที่เอากลับ (เสียหาย/ไม่รับ)" tone="#fdba74" list={f.back} onAdd={() => pickImage((u) => patchForm(key, (x) => ({ ...x, back: [...x.back, ...u] })))} onRemove={(i) => patchForm(key, (x) => ({ ...x, back: x.back.filter((_, j) => j !== i) }))} />
         )}
@@ -1111,20 +1245,23 @@ export default function DriverConfirmItems() {
               {mustReturns.length > 0 && (
                 <View style={[s.returnCard, s.mustCard]}>
                   <Text style={s.returnTitle}>ห้ามส่ง · ต้องนำกลับ {mustReturns.length} รายการ</Text>
-                  <Text style={s.mustHint}>รายการเหล่านี้ถูกลบหรือยกเลิกหลังขึ้นรถแล้ว ห้ามลงที่หน้างาน กด "รับคืนแล้ว" ให้ครบก่อน จึงบันทึกส่งของได้</Text>
+                  <Text style={s.mustHint}>
+                    {"รายการเหล่านี้ถูกลบหรือยกเลิกหลังขึ้นรถแล้ว ห้ามลงที่หน้างาน " + (returnsKey ? "ติ๊กนำกลับในฟอร์มบันทึกส่งของ" : 'กด "รับคืนแล้ว" ให้ครบก่อน จึงบันทึกส่งของได้')}
+                  </Text>
                   {mustReturns.map(renderReturnRow)}
                 </View>
               )}
 
-              {projects.map(renderProject)}
-
-              {/* รับของคืนจากหน้างาน (ขากลับ): ของที่ส่งเกินจำนวน/รายการถูกลบ · ยืนยันทีละรายการ ไม่เข้าคลัง */}
+              {/* รับของคืนจากหน้างาน (ขากลับ): ของที่ส่งเกินจำนวน/รายการถูกลบ ไม่เข้าคลัง · สรุปบนสุด ติ๊กในฟอร์มบันทึกส่งของ/แก้ไข */}
               {otherReturns.length > 0 && (
                 <View style={s.returnCard}>
-                  <Text style={s.returnTitle}>รับของคืนจากหน้างาน (ขากลับ)</Text>
+                  <Text style={s.returnTitle}>รับของคืนจากหน้างาน (ขากลับ) {otherReturns.length} รายการ</Text>
+                  {!!returnsKey && <Text style={s.mustHint}>ติ๊กรับคืนในฟอร์มบันทึกส่งของ</Text>}
                   {otherReturns.map(renderReturnRow)}
                 </View>
               )}
+
+              {projects.map(renderProject)}
 
               {/* ปิดจ๊อบบิลนี้: งานในตารางงานขนส่งของใบนี้ = ส่งเสร็จแล้ว · บันทึกส่งครบ + รับคืนครบก่อน · ยกเลิก = กลับเป็นกำลังส่ง */}
               {!!job && job.jobs > 0 && (() => {
@@ -1389,6 +1526,13 @@ const s = StyleSheet.create({
   btnPrimaryText: { color: "#fff", fontWeight: "800", fontSize: 15.5 },
 
   // รับของคืนจากหน้างาน (ขากลับ)
+  retBox: { backgroundColor: "#fff", borderRadius: 14, borderWidth: 1, borderColor: "#fecaca", padding: 12, gap: 8, marginBottom: 12, marginHorizontal: 14 },
+  retRow: { borderWidth: 1, borderColor: "#e2e8f0", borderRadius: 12, padding: 10, gap: 6 },
+  retRowMust: { borderColor: "#ef4444", backgroundColor: "#fef2f2" },
+  retTop: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
+  retQtyRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 36 },
+  retInput: { width: 84, minHeight: 40, borderWidth: 1, borderColor: "#cbd5e1", borderRadius: 10, paddingHorizontal: 8, fontSize: 15, fontWeight: "700", textAlign: "center", color: "#0f172a", backgroundColor: "#fff" },
+  retNote: { fontSize: 12, color: "#b45309", fontWeight: "600" },
   returnCard: { marginTop: 20, marginBottom: 12, padding: 14, borderRadius: 16, borderWidth: 1, borderColor: "#fecaca", backgroundColor: "#fff", gap: 4 },
   jobCard: { marginTop: 16, marginBottom: 12, padding: 14, borderRadius: 16, borderWidth: 1, borderColor: "#e2e8f0", backgroundColor: "#fff", gap: 4 },
   jobTitle: { fontSize: 15.5, fontWeight: "800", color: "#0f172a" },
