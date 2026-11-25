@@ -26,7 +26,7 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useRouter, useLocalSearchParams } from 'expo-router';
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -209,6 +209,9 @@ interface Job {
   billText: string;
   billMine: boolean;
   shorts: Short[]; // ของขาดรอรับทราบของรอบนี้
+  progress: Pct | null; // % จัด / % ขึ้น ของทั้งรอบ (เว็บ 25 พ.ย. 69)
+  fm: string; // มีงานขนส่งหรือยัง: none ยังไม่มี · wait มีแล้วยังไม่มีรถ/คนขับ · อื่น ๆ = มีแล้ว (sjb_mark_transport)
+  notice: Notice | null; // แพลน: หน้างานแจ้งจัดรอบไหนแล้ว (null = ยังไม่แจ้งจัด)
   // แพลนจัดส่ง (status = plan · round 0)
   planId: number;
   planAt: string;
@@ -222,9 +225,13 @@ interface Job {
 }
 /** รถ 1 คันของแพลนจัดส่ง (งานตารางเดินรถ 1 งาน) */
 interface Car { planId: number; vehicle: string; plate: string; carNo: string; partner: boolean; driver: string; assistant: string; fmStatus: string }
+/** % จัด / % ขึ้น ของรอบ (นับเป็นรายการ · sjb_progress) */
+interface Pct { total: number; packed: number; loaded: number; pack: number; load: number }
+/** แจ้งจัดแล้วของแพลน (sjb_notice_of) · taken = รอบนี้เชื่อมกับงานขนส่งอื่น */
+interface Notice { round: number; linked: boolean; taken: boolean; by: string; atText: string; progress: Pct | null }
 interface Short { name: string; sub: boolean; actual: number; missing: number; unit: string }
 /** งานในป๊อปอัปหน้างานของรถคันนี้ (sjb_vehicle_day) */
-interface DayJob { id: number; time: string; site: string; project: number; name: string; customer: string; destination: string; desc: string; status: string; driver: string; isThis: boolean }
+interface DayJob { id: number; time: string; site: string; project: number; name: string; customer: string; destination: string; desc: string; status: string; driver: string; isThis: boolean; other: boolean; notice: Notice | null }
 
 // จบงานแล้ว (ทั้งรอออกบิลและออกบิลแล้ว): ไม่นับเป็นงานค้าง ไม่มีรับงาน/ใบงาน
 const isDone = (job: Job) => job.status === 'done' || job.status === 'billed';
@@ -240,6 +247,16 @@ type SheetLine =
 
 const str = (v: any) => (v === null || v === undefined ? '' : String(v));
 const num = (v: any) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+
+function mapPct(r: any): Pct | null {
+  return r && num(r.total) > 0 ? { total: num(r.total), packed: num(r.packed), loaded: num(r.loaded), pack: num(r.pack), load: num(r.load) } : null;
+}
+
+function mapNotice(r: any): Notice | null {
+  return r && num(r.round) > 0
+    ? { round: num(r.round), linked: !!r.linked, taken: !!r.taken, by: str(r.by).trim(), atText: str(r.at_text), progress: mapPct(r.progress) }
+    : null;
+}
 
 function mapCar(r: any): Car {
   return {
@@ -289,6 +306,9 @@ function mapJob(r: any): Job {
     billText: str(r.bill_text),
     billMine: !!r.bill_mine,
     shorts: (Array.isArray(r.shorts) ? r.shorts : []).map((x: any) => ({ name: str(x?.name), sub: !!x?.sub, actual: num(x?.actual), missing: num(x?.missing), unit: str(x?.unit) })),
+    progress: mapPct(r.progress),
+    fm: str(r.fm),
+    notice: mapNotice(r.notice),
     planId: num(r.plan_id),
     planAt: str(r.plan_at),
     planText: str(r.plan_text),
@@ -733,6 +753,29 @@ function FmPill({ status }: { status: string }) {
   );
 }
 
+/** % จัด / % ขึ้น ของรอบ · ครบ 100 = เขียว · ไม่มีรายการ = ไม่แสดง (เหมือน pctTag ของเว็บ) */
+function PctTag({ p }: { p: Pct | null }) {
+  if (!p) return null;
+  return (
+    <View style={s.pctRow} accessibilityLabel={`จัดแล้ว ${p.packed} จาก ${p.total} รายการ ขึ้นแล้ว ${p.loaded} จาก ${p.total} รายการ`}>
+      {([['จัด', p.pack], ['ขึ้น', p.load]] as [string, number][]).map(([label, value]) => (
+        <Text key={label} style={s.pctOne}>
+          {label} <Text style={[s.pctNum, value >= 100 && { color: C.ok }]}>{value}%</Text>
+        </Text>
+      ))}
+    </View>
+  );
+}
+
+/** ป้ายแจ้งจัดแล้ว รอบ N / ยังไม่แจ้งจัด */
+function NoticeTag({ notice }: { notice: Notice | null }) {
+  return (
+    <View style={[s.fmPill, { backgroundColor: notice ? C.okSoft : C.badSoft }]}>
+      <Text style={[s.fmPillText, { color: notice ? C.ok : C.bad }]}>{notice ? 'แจ้งจัดแล้ว รอบ ' + notice.round : 'ยังไม่แจ้งจัด'}</Text>
+    </View>
+  );
+}
+
 /** ของขาดของรอบ: คนขับบันทึกว่าถึงหน้างานไม่ครบ ยังไม่รับทราบที่หน้าเช็คของส่ง · เกิน 5 รายการย่อ */
 function ShortBox({ shorts }: { shorts: Short[] }) {
   return (
@@ -891,7 +934,7 @@ function JobCard({ job, isNew, now, busy, run, timeOnly, onSheet, onGo, onReleas
           ) : job.total > 0 ? (
             <Text style={s.stateCount} accessibilityLabel={`จัดแล้ว ${job.done} จาก ${job.total} รายการ`}>
               จัดแล้ว <Text style={s.stateNum}>{job.done}</Text>
-              <Text style={s.stateOf}>/{job.total}</Text>
+              <Text style={s.stateOf}>/{job.total}</Text> ที่ค้าง
             </Text>
           ) : (
             <Text style={s.stateEmpty}>ไม่มีรายการค้าง</Text>
@@ -903,6 +946,7 @@ function JobCard({ job, isNew, now, busy, run, timeOnly, onSheet, onGo, onReleas
             <Text style={[s.pct, { color: pct > 0 ? st.color : C.faint }]}>{pct}%</Text>
           </View>
         )}
+        {!isDone(job) && <PctTag p={job.progress} />}
       </View>
 
       {(job.company || (!!job.customer && !!job.name)) && (
@@ -1000,7 +1044,7 @@ function JobCard({ job, isNew, now, busy, run, timeOnly, onSheet, onGo, onReleas
 /**
  * การ์ดแพลนจัดส่ง (งานตารางเดินรถที่ผูกหน้างาน · เหมือน planBody ใน js/site_job_board.js)
  *   หัว = รถ (ทะเบียนตัวใหญ่ + เบอร์รถ/รถร่วม) + คนขับ ผู้ช่วย · ขวา = สถานะในตารางเดินรถ · เที่ยวหลายคัน = รถทุกคันเรียงในหัว
- *   ใต้เส้น = หัวข้อ/ค่า เรียงตายตัว: หน้างาน · ลูกค้า · ส่ง · ภารกิจ · ขึ้นของ · รอบ · ผู้แจ้ง · หมายเหตุ (ไม่มีค่า = ไม่แสดง)
+ *   ใต้เส้น = หัวข้อ/ค่า เรียงตายตัว: หน้างาน · ลูกค้า · ส่ง · ภารกิจ · ขึ้นของ · แจ้งจัด · ผู้แจ้ง · หมายเหตุ (ไม่มีค่า = ไม่แสดง)
  */
 function PlanCard({ job, items, isNew, now, timeOnly, onSheet, onGo, onVehicle, onFleet }: {
   job: Job;
@@ -1015,8 +1059,9 @@ function PlanCard({ job, items, isNew, now, timeOnly, onSheet, onGo, onVehicle, 
 }) {
   const multi = job.vehicles.length > 1;
   const age = ago(job.at, now);
-  // สถานะของรอบที่ผูก: จบงาน/ออกบิล = ส่งไปแล้ว · ยังไม่จบ = สถานะจริงของรอบ · หาการ์ดรอบไม่เจอ = บอกแค่เลขรอบ
-  const linked = job.linkedRound ? items.find((x) => !isPlan(x) && x.project === job.project && x.round === job.linkedRound) : undefined;
+  // แจ้งจัดแล้วรอบไหน + สถานะของรอบ: จบงาน/ออกบิล = ส่งไปแล้ว · ยังไม่จบ = สถานะจริง · หาการ์ดรอบไม่เจอ = บอกแค่เลขรอบ
+  const notice = job.notice;
+  const linked = notice ? items.find((x) => !isPlan(x) && x.project === job.project && x.round === notice.round) : undefined;
   const sent = !!linked && isDone(linked);
   const linkedText = !linked ? '' : sent ? 'ส่งไปแล้ว' : LINKED_TEXT[linked.status] ?? STATUS[linked.status as Status]?.label ?? '';
   const Row = ({ label, children }: { label: string; children: ReactNode }) => (
@@ -1043,6 +1088,7 @@ function PlanCard({ job, items, isNew, now, timeOnly, onSheet, onGo, onVehicle, 
           )}
         </View>
         <View style={s.planSide}>
+          <NoticeTag notice={notice} />
           <FmPill status={job.fmStatus} />
           {isNew && <NewBadge />}
         </View>
@@ -1107,14 +1153,23 @@ function PlanCard({ job, items, isNew, now, timeOnly, onSheet, onGo, onVehicle, 
             <Text style={s.pText}>{job.load}</Text>
           </Row>
         )}
-        {!!job.linkedRound && (
-          <Row label="รอบ">
-            <Text style={[s.pText, sent && { color: C.ok, fontWeight: '700' }]}>
-              รอบ {job.linkedRound}
-              {linkedText ? ' ' + linkedText : ''}
-            </Text>
-          </Row>
-        )}
+        <Row label="แจ้งจัด">
+          {notice ? (
+            <View style={{ gap: 2 }}>
+              <Text style={s.pText}>
+                <Text style={{ color: C.ok, fontWeight: '700' }}>
+                  แจ้งจัดแล้ว หน้างาน {job.site} รอบ {notice.round}
+                </Text>
+                {linkedText ? ' ' + linkedText : ''}
+              </Text>
+              <PctTag p={notice.progress} />
+              {!notice.linked && <Text style={s.pTag}>{notice.taken ? 'รอบนี้เชื่อมกับงานขนส่งอื่น' : 'ยังไม่เชื่อมงานนี้'}</Text>}
+              {!!(notice.by || notice.atText) && <Text style={s.pSub}>{[notice.by, notice.atText].filter(Boolean).join(' ')}</Text>}
+            </View>
+          ) : (
+            <Text style={[s.pText, { color: C.bad }]}>ยังไม่แจ้งจัดงาน</Text>
+          )}
+        </Row>
         <Row label="ผู้แจ้ง">
           <View style={s.pWho}>
             <Text style={[s.pText, { flexShrink: 1 }]}>{[job.by, atLabel(job, timeOnly)].filter(Boolean).join(' ') || '-'}</Text>
@@ -1159,6 +1214,77 @@ function PlanCard({ job, items, isNew, now, timeOnly, onSheet, onGo, onVehicle, 
         <Ionicons name="calendar-outline" size={16} color={C.soft} />
         <Text style={[s.btnText, { color: C.soft }]}>ตารางเดินรถ</Text>
       </Press>
+    </View>
+  );
+}
+
+type PlanPick = 'all' | 'on' | 'off';
+const PLAN_PICKS: { key: PlanPick; label: string }[] = [
+  { key: 'all', label: 'ทั้งหมด' },
+  { key: 'on', label: 'แจ้งจัดแล้ว' },
+  { key: 'off', label: 'ยังไม่แจ้งจัด' },
+];
+const NOTIFIED_MAX = 5;
+
+/**
+ * แถบของแท็บแพลนจัดส่ง (เหมือน paintPlanBar ของเว็บ 25 พ.ย. 69): กรองแจ้งจัดแล้ว/ยังไม่แจ้งจัด
+ *   + กล่องหน้างานที่แจ้งจัดแล้วแต่ยังไม่มีงานขนส่ง (หรือมีแล้วยังไม่มีรถ/คนขับ) · แตะ = เปิดหน้าเช็คของส่ง
+ */
+function PlanBar({ pick, counts, waiting, onPick, onOpen }: {
+  pick: PlanPick;
+  counts: Record<PlanPick, number>;
+  waiting: Job[];
+  onPick: (p: PlanPick) => void;
+  onOpen: (job: Job) => void;
+}) {
+  const [more, setMore] = useState(false);
+  const shown = more ? waiting : waiting.slice(0, NOTIFIED_MAX);
+  return (
+    <View style={s.planBar}>
+      <View style={s.extraRow} accessibilityRole="radiogroup">
+        {PLAN_PICKS.map((o) => {
+          const on = o.key === pick;
+          return (
+            <Press
+              key={o.key}
+              style={[s.extraTab, on && { backgroundColor: STATUS.plan.soft, borderColor: STATUS.plan.color }]}
+              onPress={() => onPick(o.key)}
+              accessibilityRole="radio"
+              aria-checked={on}
+              accessibilityLabel={`${o.label} ${counts[o.key]}`}
+            >
+              <Text style={[s.extraText, on && { color: STATUS.plan.color, fontWeight: '800' }]} numberOfLines={1}>{o.label}</Text>
+              <Text style={[s.extraNum, { color: on ? STATUS.plan.color : C.soft }]}>{counts[o.key]}</Text>
+            </Press>
+          );
+        })}
+      </View>
+      {pick !== 'off' && waiting.length > 0 && (
+        <View style={s.notified}>
+          <Text style={s.notifiedHead}>แจ้งจัดแล้ว ยังไม่มีงานขนส่ง {waiting.length}</Text>
+          {shown.map((j) => (
+            <Press key={keyOf(j)} style={s.notifiedItem} onPress={() => onOpen(j)} accessibilityRole="link" accessibilityLabel={`เปิดหน้าเช็คของส่ง หน้างาน ${j.site} รอบ ${j.round}`}>
+              <View style={s.notifiedTop}>
+                <Text style={s.pText}>
+                  <Text style={s.pSite}>{j.site}</Text> รอบ {j.round}
+                </Text>
+                <Text style={[s.fmPillText, { color: STATUS[j.status as Status]?.color ?? C.soft }]}>{STATUS[j.status as Status]?.label ?? j.status}</Text>
+              </View>
+              <Text style={s.notifiedName} numberOfLines={1}>{j.customer || j.name || '-'}</Text>
+              <PctTag p={j.progress} />
+              <Text style={s.pSub}>
+                แจ้ง {j.atText}
+                {j.fm === 'wait' ? ' · มีงานขนส่งแล้ว ยังไม่มีรถ/คนขับ' : ''}
+              </Text>
+            </Press>
+          ))}
+          {waiting.length > NOTIFIED_MAX && (
+            <Press style={s.notifiedMore} onPress={() => setMore((v) => !v)} accessibilityRole="button">
+              <Text style={s.carDayText}>{more ? 'ย่อ' : `ดูอีก ${waiting.length - NOTIFIED_MAX} หน้างาน`}</Text>
+            </Press>
+          )}
+        </View>
+      )}
     </View>
   );
 }
@@ -1292,6 +1418,9 @@ export default function SiteJobBoardScreen() {
   const [sort, setSort] = useState<Sort>(DEFAULT_SORT);
   const [sortOpen, setSortOpen] = useState(false);
   const [doneDays, setDoneDays] = useState(7);
+  // เปิดจากแจ้งเตือนแพลนจัดส่งใหม่ (?plan=งานเดินรถ): ไปแท็บแพลน + เน้นการ์ดงานนั้น
+  const planParam = Number(useLocalSearchParams<{ plan?: string }>().plan) || 0;
+  const [planPick, setPlanPick] = useState<PlanPick>('all'); // แท็บแพลนจัดส่ง: ทั้งหมด / แจ้งจัดแล้ว / ยังไม่แจ้งจัด
 
   const [sheetJob, setSheetJob] = useState<Job | null>(null);
   const [sheet, setSheet] = useState<{ loading: boolean; error: string; blocks: SheetBlock[] }>({ loading: false, error: '', blocks: [] });
@@ -1405,6 +1534,14 @@ export default function SiteJobBoardScreen() {
 
   // -------------------- กรอง / นับ / เรียง (ทำในเครื่องแบบหน้าเว็บ) --------------------
 
+  useEffect(() => {
+    if (!planParam) return;
+    setStatus('plan');
+    setPlanPick('all');
+    setRound(0);
+    setSearch('');
+  }, [planParam]);
+
   const anyShort = items.some(hasShort);
   // แท็บของขาดหายไป (รับทราบครบแล้ว) ตอนกำลังดูอยู่ = กลับแท็บเริ่มต้น (เหมือนหน้าเว็บ)
   useEffect(() => {
@@ -1424,7 +1561,18 @@ export default function SiteJobBoardScreen() {
     );
     const counts: Record<string, number> = { all: inScope.length, short: inScope.filter(hasShort).length };
     inScope.forEach((j) => (counts[j.status] = (counts[j.status] ?? 0) + 1));
-    let shown = inScope.filter((j) => (status === 'short' ? hasShort(j) : status === 'all' || j.status === status));
+    let shown = inScope.filter(
+      (j) =>
+        (status === 'short' ? hasShort(j) : status === 'all' || j.status === status) &&
+        (status !== 'plan' || planPick === 'all' || (planPick === 'on') === !!j.notice)
+    );
+    // แถบของแท็บแพลน: จำนวนต่อปุ่ม + หน้างานที่แจ้งจัดแล้วยังไม่มีงานขนส่ง (แจ้งล่าสุดก่อน)
+    const plans = inScope.filter(isPlan);
+    const planOn = plans.filter((j) => j.notice).length;
+    const planCounts: Record<PlanPick, number> = { all: plans.length, on: planOn, off: plans.length - planOn };
+    const waiting = inScope
+      .filter((j) => j.fm === 'none' || j.fm === 'wait')
+      .sort((a, b) => toTime(b.at) - toTime(a.at) || a.site.localeCompare(b.site, 'th', { numeric: true }));
     const bySite = (a: Job, b: Job) => a.site.localeCompare(b.site, 'th', { numeric: true }) || a.round - b.round;
     // เรียงตามเวลาแจ้ง = แถบวันที่คั่นทุกครั้งที่เปลี่ยนวัน การ์ดบอกแค่เวลา · งานที่จบแล้วอยู่ในวันของมัน (วันที่เรียงต่อกัน)
     // เรียงตามเลขหน้างาน = ไม่คั่น · จบงาน (รอออกบิล) แล้วออกบิลแล้ว อยู่ท้ายสุด ล่าสุดก่อน
@@ -1454,8 +1602,8 @@ export default function SiteJobBoardScreen() {
     const active = items.filter((j) => !isDone(j) && !isPlan(j));
     const billedCount = items.filter(isBilled).length;
     const sites = new Set(active.map((j) => j.project)).size;
-    return { counts, shown, rows, byDay, sites, q, active: active.length, planCount, billedCount, doneCount: items.length - active.length - billedCount - planCount };
-  }, [items, search, round, status, sort]);
+    return { planCounts, waiting, counts, shown, rows, byDay, sites, q, active: active.length, planCount, billedCount, doneCount: items.length - active.length - billedCount - planCount };
+  }, [items, search, round, status, sort, planPick]);
 
   // -------------------- รับงาน / ยกเลิกรับงาน / เปิดหน้าเช็คของส่ง --------------------
 
@@ -1554,6 +1702,8 @@ export default function SiteJobBoardScreen() {
         status: str(x?.status),
         driver: str(x?.driver),
         isThis: !!x?.this,
+        other: !!x?.other,
+        notice: mapNotice(x?.notice),
       }));
       setVeh({ loading: false, error: '', date: str(res.date), driver: str(res.driver), jobs });
     } catch (e: any) {
@@ -1618,7 +1768,7 @@ export default function SiteJobBoardScreen() {
                   ).filter(([, v]) => !!v);
                   return (
                     <View key={x.id} style={[s.vehRow, x.isThis && s.vehRowThis, closed && { opacity: 0.6 }]} accessibilityLabel={(x.isThis ? 'งานนี้ ' : '') + (x.time || '') + ' ' + (x.site ? 'หน้างาน ' + x.site : 'ไม่ผูกหน้างาน')}>
-                      <Text style={s.vehTime}>{x.time || '--:--'}</Text>
+                      <Text style={s.vehTime}>{x.time || 'ไม่ระบุ'}</Text>
                       <View style={{ flex: 1, gap: 4 }}>
                         {x.site ? (
                           <Press
@@ -1646,6 +1796,15 @@ export default function SiteJobBoardScreen() {
                         <View style={[s.fmPill, { backgroundColor: st.soft }]}>
                           <Text style={[s.fmPillText, { color: st.color }]}>{st.text}</Text>
                         </View>
+                        {/* รถคันเดียวหลายหน้างาน: แจ้งจัดแล้วหน้างานไหน · รับที่อื่น = ของไม่ได้ออกจากคลัง ไม่ต้องแจ้งจัด */}
+                        {!!x.site && x.other ? (
+                          <View style={[s.fmPill, { backgroundColor: C.track }]}>
+                            <Text style={[s.fmPillText, { color: C.soft }]}>รับที่อื่น</Text>
+                          </View>
+                        ) : !!x.site && (x.notice || x.status === 'pending' || x.status === 'in_progress') ? (
+                          <NoticeTag notice={x.notice} />
+                        ) : null}
+                        {!!x.site && !x.other && x.notice && <PctTag p={x.notice.progress} />}
                         {x.isThis && <Text style={s.vehThis}>งานนี้</Text>}
                       </View>
                     </View>
@@ -1847,6 +2006,7 @@ export default function SiteJobBoardScreen() {
   const tone = toneOf(status);
   const sortLabel = SORTS.find((o) => o.key === sort)?.label ?? '';
   const clearFilters = () => {
+    setPlanPick('all');
     setStatus('all');
     setRound(0);
     setSearch('');
@@ -1857,7 +2017,11 @@ export default function SiteJobBoardScreen() {
     if ((status === 'plan' || status === 'done' || status === 'billed') && !view.q && round === 0) {
       const [title, text]: [string, string] =
         status === 'plan'
-          ? ['ไม่มีแพลนจัดส่ง', 'เพิ่มงานในตารางเดินรถ (กรอกเลขหน้างาน) แล้วจะขึ้นที่นี่ จนกว่างานเดินรถนั้นเสร็จ']
+          ? planPick === 'on'
+            ? ['ไม่มีแพลนที่แจ้งจัดแล้ว', 'แจ้งจัดงานที่หน้าเช็คของส่งแล้ว แพลนของหน้างานนั้นจะขึ้นที่นี่']
+            : planPick === 'off'
+              ? ['แพลนแจ้งจัดครบแล้ว', 'ไม่มีแพลนจัดส่งที่ยังไม่แจ้งจัดงาน']
+              : ['ไม่มีแพลนจัดส่ง', 'เพิ่มงานในตารางเดินรถ (กรอกเลขหน้างาน รับที่คลัง) แล้วจะขึ้นที่นี่ จนกว่างานเดินรถนั้นเสร็จ']
           : status === 'done'
             ? ['ไม่มีงานรอออกบิล', 'ยืนยันจบรอบที่หน้าเช็คของส่งแล้วจะขึ้นที่นี่ ให้กดออกบิลแล้ว']
             : ['ยังไม่มีรายการออกบิลแล้ว', `กดปุ่มออกบิลแล้วที่การ์ดในแท็บจบงาน แสดงที่นี่ ${doneDays} วัน`];
@@ -1976,6 +2140,8 @@ export default function SiteJobBoardScreen() {
             <LivePill live={live} running={onScreen} onPress={() => load('refresh')} />
           </View>
 
+          {status === 'plan' && <PlanBar pick={planPick} counts={view.planCounts} waiting={view.waiting} onPick={setPlanPick} onOpen={openCheck} />}
+
           {view.shown.length === 0
             ? renderEmpty()
             : view.rows.map((row, i) => (
@@ -1992,7 +2158,7 @@ export default function SiteJobBoardScreen() {
                     <PlanCard
                       job={row.job}
                       items={items}
-                      isNew={fresh.has(row.key)}
+                      isNew={fresh.has(row.key) || (planParam > 0 && (row.job.planId === planParam || row.job.vehicles.some((c) => c.planId === planParam)))}
                       now={now}
                       timeOnly={view.byDay}
                       onSheet={() => openSheet(row.job)}
@@ -2287,6 +2453,19 @@ const s = StyleSheet.create({
   pSite: { color: C.brand, fontWeight: '800' },
   pTag: { color: C.soft, fontSize: 11, fontWeight: '700' },
   pWho: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+
+  pSub: { fontSize: 11.5, color: C.muted, fontWeight: '600', lineHeight: 17 },
+  // % จัด / % ขึ้น + แถบของแท็บแพลน
+  pctRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  pctOne: { fontSize: 12, color: C.muted, fontWeight: '600', ...TABULAR },
+  pctNum: { color: C.text, fontWeight: '800' },
+  planBar: { marginHorizontal: 12, marginTop: 12, gap: 10 },
+  notified: { borderRadius: 18, borderWidth: 1, borderColor: C.line, backgroundColor: C.surface, padding: 12, gap: 8 },
+  notifiedHead: { fontSize: 13, fontWeight: '800', color: C.ink },
+  notifiedItem: { borderRadius: 12, borderWidth: 1, borderColor: C.lineSoft, backgroundColor: C.surface2, paddingHorizontal: 10, paddingVertical: 8, gap: 2 },
+  notifiedTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  notifiedName: { fontSize: 12.5, color: C.text, fontWeight: '600' },
+  notifiedMore: { alignSelf: 'center', paddingVertical: 6, paddingHorizontal: 12 },
 
   // ป๊อปอัปหน้างานของรถคันนี้
   vehSub: { marginTop: 3, fontSize: 12, color: C.soft, fontWeight: '600' },

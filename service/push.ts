@@ -4,6 +4,7 @@
 //            ที่ tjc-api-server: mobile_api/modules/push_API_mobile.php (register)
 //  ออกจากระบบ: ลบ token เครื่องนี้ (unregister) — คนต่อไปที่ล็อกอินเครื่องนี้จะลงทะเบียนเป็นชื่อตัวเอง
 //  ฝั่งส่งอยู่ที่ helpers/push_notify.php: แจ้งจัดงานใหม่ → ทีมจัดของ · มีคนรับงาน → คนที่แจ้ง
+//            แพลนจัดส่งใหม่ → คนที่มีสิทธิ์รับแจ้งเตือนแพลน · ส่งของเสร็จ → ทุกคน (25 พ.ย. 69 เหมือนเว็บ)
 //  กดแจ้งเตือน: data.url = เส้นทางในแอป (/site_job_board, /site_item_check?project_id=12) → เปิดหน้านั้น
 //            เปิดแอปจากแจ้งเตือนตอนแอปปิดอยู่ = รอเข้าหน้าในแอป (ผ่านหน้า login) ก่อนแล้วค่อยเปิด
 //  แจ้งเตือนเรื่องงานเข้ามาตอนเปิดแอปอยู่ = ส่ง JOB_REFRESH_EVENT ให้หน้าแจ้งจัดงานโหลดใหม่ทันที
@@ -71,7 +72,7 @@ export async function registerPush(userId: string | number): Promise<string | nu
       // ต้องมีช่องก่อนขอสิทธิ์ (Android 13+) และชื่อช่องเหล่านี้ PHP ส่งมาใน channelId
       await N.setNotificationChannelAsync(JOB_CHANNEL, {
         name: 'งานจัดของ',
-        description: 'แจ้งจัดงานใหม่ และมีคนรับงาน',
+        description: 'แจ้งจัดงานใหม่ มีคนรับงาน แพลนจัดส่งใหม่ ส่งของเสร็จ',
         importance: N.AndroidImportance.HIGH,
         vibrationPattern: [0, 250, 150, 250],
         lightColor: '#2459EA',
