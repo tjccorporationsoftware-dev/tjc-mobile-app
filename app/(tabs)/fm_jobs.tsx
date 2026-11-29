@@ -5,8 +5,9 @@
 //   · ช่องของส่ง (ใบส่งของของรอบที่ผูก · แตะเปิดหน้าคนขับ) · คัดลอกจากงานเดิม · รูปหลักฐานหลายรูป · อัปเดตเองเมื่อมีคนแก้ (schedule_stamp)
 //   แอปไม่มี session เว็บ → ส่ง app_user_id ทุกคำขอ (ลงชื่อผู้บันทึก/ผู้แจ้งแพลน + ค้นหน้างาน)
 
-import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
+import { FontAwesome5, Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import axios from "axios";
+import { requireOptionalNativeModule } from "expo";
 import * as ImagePicker from "expo-image-picker";
 import { useFocusEffect, useRouter } from "expo-router";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -17,6 +18,7 @@ import {
   KeyboardAvoidingView,
   Linking,
   Modal,
+  NativeModules,
   Platform,
   RefreshControl,
   ScrollView,
@@ -25,6 +27,7 @@ import {
   TextInput,
   ToastAndroid,
   TouchableOpacity,
+  TurboModuleRegistry,
   useColorScheme,
   View,
 } from "react-native";
@@ -36,6 +39,7 @@ import {
   TimeField,
 } from "../../components/DateTimeField";
 import { API_BASE, IMG_BASE_URL } from "../../constants/config";
+import { captureRef } from "react-native-view-shot";
 import { useAuth } from "../_layout";
 
 // ------------------------------------------------------------------
@@ -155,6 +159,52 @@ const proofUrls = (src?: string | null): string[] =>
         ? n
         : proofBase() + encodeURIComponent(n.replace(/^\/?(uploads\/)?(proofs\/)?/, "")),
     );
+
+// ------------------------------------------------------------------
+// คัดลอกไป LINE (เหมือนเว็บ fm_jobs.php openLineShare · ผู้ใช้สั่ง 26 พ.ย. 69 · ไม่ใช้ LINE OA)
+//   ข้อความ = วันที่ส่ง + ลูกค้า + ภารกิจ · รูป = หลักฐาน (jobs.proof_image) + รูปรวมส่งของสำเร็จของใบส่งของ (api_fm delivery_proof_photos)
+//   คัดลอกแยก 2 ปุ่ม (ผู้ใช้สั่ง 26 พ.ย. 69 เอาแชร์ออก): 1. คัดลอกข้อความ 2. คัดลอกรูปภาพ (รูปทุกรูปรวมเป็นภาพเดียว ไม่มีข้อความบนภาพ)
+//   expo-clipboard + react-native-view-shot มีเฉพาะแอปที่ build ใหม่ · แอปตัวเก่าที่ได้ OTA = กดค้างที่ข้อความเพื่อคัดลอก (ไม่เด้ง)
+// ------------------------------------------------------------------
+// คอลัมน์รูปในภาพ (เหมือนเว็บ lineGridCols): 1 รูปเต็มกว้าง · 2/4 รูป = 2 · ไม่เกิน 9 = 3 · มากกว่านั้น = 4
+const lineGridCols = (n: number) => (n <= 1 ? 1 : n === 2 || n === 4 ? 2 : n <= 9 ? 3 : 4);
+const LINE_SHOT_WIDTH = 360; // ภาพรวม (dp) · เครื่องส่วนใหญ่ได้ ~1080px
+const TH_MONTHS_SHORT = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+
+const deliveryProofBase = () =>
+  IMG_BASE_URL.replace(/\/uploads\/?$/, "").replace(/\/$/, "") + "/uploads/delivery_proofs/";
+
+const lineParseDate = (v?: string | null): Date | null => {
+  const m = String(v || "").match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);
+  return m ? new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0)) : null;
+};
+
+type LineJob = { customer_name?: string; job_desc?: string; do_done_at?: string | null; end_time?: string | null; start_time?: string | null };
+
+// วันที่ส่ง: คนขับบันทึกส่งของ (ใบส่งของ) > เวลาเสร็จงาน > วันเริ่มงาน
+const lineShareTextOf = (jobs: LineJob[]) => {
+  const pick = (key: "do_done_at" | "end_time" | "start_time") =>
+    jobs.map((j) => lineParseDate(j[key])).filter((d): d is Date => !!d).sort((a, b) => b.getTime() - a.getTime())[0] || null;
+  const at = pick("do_done_at") || pick("end_time") || pick("start_time");
+  const date = at ? `${at.getDate()} ${TH_MONTHS_SHORT[at.getMonth()]} ${String(at.getFullYear() + 543).slice(-2)}` : "-";
+  const job: LineJob = jobs[0] || {};
+  return [
+    "วันที่ส่ง " + date,
+    "ลูกค้า: " + (String(job.customer_name || "").trim() || "-"),
+    "ภารกิจ: " + (String(job.job_desc || "").trim() || "-"),
+  ].join("\n");
+};
+
+// expo-clipboard (native) มีไหม · ไม่มี = null (import ตรง ๆ แล้วแอปตัวเก่าเด้ง เพราะ module เรียก requireNativeModule ตอนโหลด)
+const clipboardModule = (): any => {
+  try {
+    return requireOptionalNativeModule("ExpoClipboard") ? require("expo-clipboard") : null;
+  } catch {
+    return null;
+  }
+};
+// react-native-view-shot (native) มีไหม (ถ่ายภาพรวม)
+const canShot = () => !!(TurboModuleRegistry.get("RNViewShot") || (NativeModules as any).RNViewShot);
 
 // ลิงก์ GPS ที่เปิดได้ (http/https เท่านั้น เหมือนเว็บ)
 const gpsUrl = (value?: string | null) => {
@@ -284,6 +334,7 @@ interface Job {
   do_lines?: number;
   do_wait?: number;
   do_issue?: number;
+  do_done_at?: string | null; // เวลาคนขับบันทึกส่งของ (ใบส่งของ)
 }
 
 // รถคันที่ 2 ขึ้นไปของเที่ยว (1 คัน = 1 งาน · job_id = คันเดิมตอนแก้งาน)
@@ -412,6 +463,10 @@ export default function FmJobs() {
   const [drivers, setDrivers] = useState<Driver[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
+  // สิทธิ์ปุ่ม เพิ่มงาน / แก้ไข / คัดลอกจากงานเดิม / ลบ ตามหน้ากำหนดสิทธิ์ (เหมือนเว็บ · ผู้ใช้สั่ง 28 พ.ย. 69)
+  //   api_fm.php fetch_schedule ส่ง can ตาม app_user_id · ยังโหลดไม่เสร็จ = ซ่อนไว้ก่อน · เซิร์ฟเวอร์ตัวเก่าไม่ส่ง can = ไม่ซ่อน (ตัวเก่าก็ไม่กัน)
+  const [can, setCan] = useState({ add: false, edit: false, copy: false, delete: false });
+  const copiedFrom = useRef(0); // งานที่คัดลอกมาในฟอร์มงานใหม่ → ส่ง copy_from ให้เซิร์ฟเวอร์เช็คสิทธิ์คัดลอกแทนเพิ่มงาน
   const [provinces, setProvinces] = useState<{ name_th: string }[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [years, setYears] = useState<number[]>([]);
@@ -472,10 +527,21 @@ export default function FmJobs() {
   // Popup รายละเอียดงาน
   const [detailJob, setDetailJob] = useState<Job | null>(null);
 
+  // คัดลอกไป LINE (งานในแถว/เที่ยวนั้น) · รูป = URL บนเซิร์ฟเวอร์ · ภาพรวมวาดในกล่องซ่อนแล้วถ่ายภาพ (react-native-view-shot)
+  const [lineJobs, setLineJobs] = useState<Job[] | null>(null);
+  const [linePhotos, setLinePhotos] = useState<string[]>([]);
+  const [lineLoading, setLineLoading] = useState(false);
+  const [lineBusy, setLineBusy] = useState("");
+  const [lineStatus, setLineStatus] = useState<{ text: string; bad?: boolean } | null>(null);
+  const [lineDone, setLineDone] = useState<string[]>([]); // ปุ่มที่กดคัดลอกแล้ว (ทำจาง)
+  const [lineShooting, setLineShooting] = useState(false); // กำลังวาดภาพรวม (กล่องซ่อน)
+  const lineShotRef = useRef<React.ComponentRef<typeof View>>(null);
+  const lineShotWait = useRef<{ need: number; got: number; done: (() => void) | null }>({ need: 0, got: 0, done: null });
+
   // อัปเดตอัตโนมัติ (schedule_stamp)
   const stampRef = useRef<string | null>(null);
   const busyRef = useRef(false);
-  const modalOpen = jobModal || completeModal || groupModal || !!detailJob || !!previewImage;
+  const modalOpen = jobModal || completeModal || groupModal || !!detailJob || !!previewImage || !!lineJobs;
   const modalOpenRef = useRef(false);
   modalOpenRef.current = modalOpen;
 
@@ -497,9 +563,14 @@ export default function FmJobs() {
     try {
       const stamp = await fetchStamp(); // เก็บก่อนดึง (มีคนแก้ระหว่างดึง = รอบหน้าดึงใหม่)
       const res = await axios.get(`${API_BASE}/api_fm.php`, {
-        params: { action: "fetch_schedule", _: Date.now() },
+        params: { action: "fetch_schedule", app_user_id: appUserId, _: Date.now() },
       });
       const d = res.data || {};
+      setCan(
+        d.can
+          ? { add: !!d.can.add, edit: !!d.can.edit, copy: !!d.can.copy, delete: !!d.can.delete }
+          : { add: true, edit: true, copy: true, delete: true },
+      );
       const drv: Driver[] = (d.drivers || []).slice();
       drv.sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999));
       setDrivers(drv);
@@ -631,6 +702,22 @@ export default function FmJobs() {
     setFilterStatus("all");
     if (!isDelivery) setFilterDriverId(null);
   };
+  // พนักงานจัดส่ง: ตัวกรองวันที่เริ่มที่วันนี้ (ผู้ใช้สั่ง 28 พ.ย. 69 เหมือนเว็บ fm_jobs.php) · ใส่ครั้งเดียวตอนรู้ว่าเป็นพนักงานจัดส่ง
+  //   ล้างวันที่ / เลือกวันอื่นเองได้ ไม่ใส่ทับ · ล้างตัวกรอง = ทุกวัน
+  const myTodayApplied = useRef(false);
+  useEffect(() => {
+    if (!isDelivery || myTodayApplied.current) return;
+    myTodayApplied.current = true;
+    const d = new Date();
+    setFilterDate(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
+  }, [isDelivery]);
+  // พนักงานจัดส่ง: กล่องงานของตัวเองกางไว้เลยตอนเปิดหน้า (ผู้ใช้สั่ง 28 พ.ย. 69) · ครั้งเดียวตอนโหลดรายชื่อคนขับแล้ว · แตะหัวกล่องพับเองได้
+  const myExpandApplied = useRef(false);
+  useEffect(() => {
+    if (!isDelivery || !myDriver || myExpandApplied.current) return;
+    myExpandApplied.current = true;
+    setExpandedDrivers((prev) => (prev.includes(myDriver.id) ? prev : [...prev, myDriver.id]));
+  }, [isDelivery, myDriver]);
 
   // ----------------------------------------------------------------
   // รถไม่ว่าง (เหมือนฟอร์มเว็บ fm_job_form · ผู้ใช้สั่ง 21 พ.ย. 69 "ตรงรถให้รู้ว่าคันไหนไม่ว่าง จองไปแล้ว จะได้ไม่จองทับ")
@@ -743,6 +830,97 @@ export default function FmJobs() {
   };
   const tripMates = (job?: Job | null) => tripOf(job).filter((j) => job && j.id !== job.id);
 
+  // ----------------------------------------------------------------
+  // คัดลอกไป LINE (ทีละงาน = ทั้งเที่ยว รวมรูปทุกคัน)
+  // ----------------------------------------------------------------
+  const openLineShare = async (job: Job) => {
+    const trip = tripOf(job);
+    setLineJobs(trip);
+    setLineStatus(null);
+    setLineDone([]);
+    setLineBusy("");
+    setLineShooting(false);
+    const urls: string[] = [];
+    trip.forEach((j) => proofUrls(j.proof_image).forEach((u) => urls.push(u)));
+    setLinePhotos([...new Set(urls)]);
+    const dos = [...new Set(trip.map((j) => String(j.do_no || "").trim()).filter(Boolean))];
+    if (!dos.length) return;
+    setLineLoading(true);
+    try {
+      const res = await axios.get(`${API_BASE}/api_fm.php`, { params: { action: "delivery_proof_photos", do: dos.join(","), _: Date.now() } });
+      if (res.data?.success && Array.isArray(res.data.files))
+        res.data.files.forEach((n: string) => urls.push(deliveryProofBase() + encodeURIComponent(n)));
+      else setLineStatus({ text: "โหลดรูปส่งของไม่สำเร็จ", bad: true });
+    } catch {
+      setLineStatus({ text: "โหลดรูปส่งของไม่สำเร็จ", bad: true });
+    } finally {
+      setLinePhotos([...new Set(urls)]);
+      setLineLoading(false);
+    }
+  };
+
+  const closeLineShare = () => {
+    setLineJobs(null);
+    setLinePhotos([]);
+    setLineBusy("");
+    setLineShooting(false);
+  };
+
+  const lineMark = (key: string) => setLineDone((list) => (list.includes(key) ? list : [...list, key]));
+
+  // รูปในภาพรวมโหลดเสร็จ (สำเร็จหรือไม่ก็ตาม) ครบแล้วค่อยถ่าย
+  const lineShotLoaded = () => {
+    const w = lineShotWait.current;
+    w.got += 1;
+    if (w.got >= w.need && w.done) {
+      const done = w.done;
+      w.done = null;
+      done();
+    }
+  };
+
+  // 1. คัดลอกข้อความ
+  const lineCopyText = async () => {
+    const Clipboard = clipboardModule();
+    if (!lineJobs || !Clipboard || lineBusy) return;
+    try {
+      await Clipboard.setStringAsync(lineShareTextOf(lineJobs));
+      lineMark("text");
+      setLineStatus({ text: "คัดลอกข้อความแล้ว ไปวางในแชท LINE" });
+    } catch {
+      setLineStatus({ text: "คัดลอกข้อความไม่สำเร็จ", bad: true });
+    }
+  };
+
+  // 2. คัดลอกรูปภาพ: วาดรูปทุกรูปในกล่องซ่อน → รอรูปโหลด (สูงสุด 15 วิ) → ถ่ายเป็น PNG → คลิปบอร์ด
+  const lineCopyImage = async () => {
+    const Clipboard = clipboardModule();
+    if (!Clipboard || !canShot() || !linePhotos.length || lineBusy) return;
+    setLineBusy("กำลังทำภาพ...");
+    try {
+      await new Promise<void>((resolve) => {
+        lineShotWait.current = { need: linePhotos.length, got: 0, done: resolve };
+        setLineShooting(true);
+        setTimeout(() => {
+          if (lineShotWait.current.done === resolve) {
+            lineShotWait.current.done = null;
+            resolve();
+          }
+        }, 15000);
+      });
+      await new Promise((r) => setTimeout(r, 250)); // ให้วาดเสร็จก่อนถ่าย
+      const base64 = await captureRef(lineShotRef, { format: "png", result: "base64" });
+      await Clipboard.setImageAsync(base64);
+      lineMark("img");
+      setLineStatus({ text: "คัดลอกรูปภาพแล้ว ไปวางในแชท LINE" });
+    } catch {
+      setLineStatus({ text: "คัดลอกรูปไม่สำเร็จ", bad: true });
+    } finally {
+      setLineBusy("");
+      setLineShooting(false);
+    }
+  };
+
   const jobMatchesFilter = (job: Job) => {
     if (filterStatus !== "all" && job.status !== filterStatus) return false;
     if (filterDate && dateKeyOf(job.start_time) !== filterDate) return false;
@@ -849,12 +1027,14 @@ export default function FmJobs() {
     setSiteText("");
     setCopyText("");
     setCopyInfo("");
+    copiedFrom.current = 0;
     setOpenPicker(null);
     resetSiteSearch();
     setJobModal(true);
   };
 
   const openEditJob = (job: Job) => {
+    copiedFrom.current = 0;
     const linked = !!(job.project_id && job.project_code);
     loadedTrip.current = [job, ...tripMates(job)];
     pickupKept.current = keptWarehouse(job);
@@ -1063,6 +1243,7 @@ export default function FmJobs() {
       setProject(null);
     }
     setCopyText("");
+    copiedFrom.current = src.id;
     setCopyInfo(
       `คัดลอกจาก ${src.project_code ? "หน้างาน " + siteNo(src.project_code) : "งานไม่ผูกหน้างาน"} · ${src.customer_name || "-"} · เลือกคนขับ ผู้ช่วย รถ และวันเวลาเริ่มงานใหม่`,
     );
@@ -1213,6 +1394,7 @@ export default function FmJobs() {
         trip_edit: form.id ? "1" : undefined, // ฟอร์มนี้ส่งรถครบทั้งเที่ยว คันเดิมที่ไม่ส่งมา = เอาออก
         trip_loaded: form.id ? loadedTrip.current.map((j) => j.id).join(",") : undefined,
         cars_same: form.id ? [mainCar, ...extraList].filter(untouched).map((c) => c.job_id).join(",") : undefined,
+        copy_from: !form.id && copiedFrom.current ? String(copiedFrom.current) : undefined, // งานใหม่จากการคัดลอก = เช็คสิทธิ์คัดลอก
       });
       if (!data?.success) {
         Alert.alert("บันทึกไม่สำเร็จ", data?.message || "เกิดข้อผิดพลาด");
@@ -1419,7 +1601,7 @@ export default function FmJobs() {
   // ช่องของส่ง: แตะ = หน้าคนขับของใบนั้นในแอป
   const openDelivery = (doNo: string) => {
     setDetailJob(null);
-    router.push({ pathname: "/DriverConfirmItems", params: { do_no: doNo } } as never);
+    router.push({ pathname: "/DriverConfirmItems", params: { do_no: doNo, from: "fm_jobs" } } as never); // from = ปุ่มย้อนกลับกลับมาหน้านี้
   };
 
   // ----------------------------------------------------------------
@@ -1463,13 +1645,14 @@ export default function FmJobs() {
         delivery={deliveryInfo(job)}
         toneColor={toneColor}
         onOpenDelivery={openDelivery}
-        onEdit={() => openEditJob(job)}
-        onDelete={() => confirmDelete(job)}
+        onEdit={can.edit ? () => openEditJob(job) : undefined}
+        onDelete={can.delete ? () => confirmDelete(job) : undefined}
         onOpenStatus={() => setStatusMenuJobId(statusMenuJobId === job.id ? null : job.id)}
         statusMenuOpen={statusMenuJobId === job.id}
         onChangeStatus={(st: JobStatus) => changeStatus(job, st)}
         onOpenProof={(uri: string) => setPreviewImage(uri)}
         onOpenDetail={() => setDetailJob(job)}
+        onShareLine={() => openLineShare(job)}
       />
     );
   };
@@ -1525,13 +1708,15 @@ export default function FmJobs() {
               </View>
             )}
           </TouchableOpacity>
-          <TouchableOpacity
-            style={[s.iconBtn, { backgroundColor: colors.primary, borderColor: colors.primary }]}
-            onPress={() => openAddJob(null)}
-            accessibilityLabel="เพิ่มงาน"
-          >
-            <Ionicons name="add" size={22} color="#fff" />
-          </TouchableOpacity>
+          {can.add && (
+            <TouchableOpacity
+              style={[s.iconBtn, { backgroundColor: colors.primary, borderColor: colors.primary }]}
+              onPress={() => openAddJob(null)}
+              accessibilityLabel="เพิ่มงาน"
+            >
+              <Ionicons name="add" size={22} color="#fff" />
+            </TouchableOpacity>
+          )}
         </View>
 
         {showFilters && (
@@ -1705,10 +1890,12 @@ export default function FmJobs() {
 
                 {isExpanded && (
                   <View style={[s.jobsWrap, { borderTopColor: colors.border, backgroundColor: colors.bgSecondary }]}>
-                    <TouchableOpacity style={[s.addJobBtn, { borderColor: colors.primary }]} onPress={() => openAddJob(driver.id)}>
-                      <Ionicons name="add-circle-outline" size={18} color={colors.primary} />
-                      <Text style={{ color: colors.primary, fontWeight: "700", fontSize: 13 }}>เพิ่มงานให้ {driver.name}</Text>
-                    </TouchableOpacity>
+                    {can.add && (
+                      <TouchableOpacity style={[s.addJobBtn, { borderColor: colors.primary }]} onPress={() => openAddJob(driver.id)}>
+                        <Ionicons name="add-circle-outline" size={18} color={colors.primary} />
+                        <Text style={{ color: colors.primary, fontWeight: "700", fontSize: 13 }}>เพิ่มงานให้ {driver.name}</Text>
+                      </TouchableOpacity>
+                    )}
                     {dJobs.length === 0 && (
                       <Text style={{ color: colors.textSecondary, fontSize: 12, textAlign: "center", paddingVertical: 12 }}>ยังไม่มีงาน</Text>
                     )}
@@ -1753,8 +1940,8 @@ export default function FmJobs() {
 
             <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1 }}>
               <ScrollView style={{ padding: 16 }} keyboardShouldPersistTaps="handled">
-                {/* คัดลอกจากงานเดิม (งานใหม่) */}
-                {!form.id && (
+                {/* คัดลอกจากงานเดิม (งานใหม่ · สิทธิ์คัดลอกเป็นงานใหม่) */}
+                {!form.id && can.copy && (
                   <Section title="คัดลอกจากงานเดิม" desc="หน้างานเดิมไปส่งรอบใหม่ เลือกงานเดิมแล้วระบบเติมข้อมูลให้" colors={colors} s={s}>
                     <TextInput
                       value={copyText}
@@ -2648,20 +2835,140 @@ export default function FmJobs() {
                       </View>
                     )}
 
-                    {/* ปุ่ม แก้ไข */}
+                    {/* ปุ่ม คัดลอกไป LINE */}
                     <TouchableOpacity
-                      style={[s.saveBtn, { backgroundColor: colors.primary, marginTop: 18 }]}
+                      style={[s.saveBtn, { backgroundColor: "#06c755", marginTop: 18 }]}
                       onPress={() => {
                         const j = detailJob;
                         setDetailJob(null);
-                        openEditJob(j);
+                        openLineShare(j);
                       }}
                     >
-                      <Ionicons name="create-outline" size={20} color="#fff" />
-                      <Text style={{ color: "#fff", fontWeight: "800", fontSize: 16 }}>แก้ไขงานนี้</Text>
+                      <FontAwesome5 name="line" brand size={18} color="#fff" />
+                      <Text style={{ color: "#fff", fontWeight: "800", fontSize: 16 }}>คัดลอกไป LINE</Text>
                     </TouchableOpacity>
+
+                    {/* ปุ่ม แก้ไข (สิทธิ์แก้ไขงาน) */}
+                    {can.edit && (
+                      <TouchableOpacity
+                        style={[s.saveBtn, { backgroundColor: colors.primary, marginTop: 10 }]}
+                        onPress={() => {
+                          const j = detailJob;
+                          setDetailJob(null);
+                          openEditJob(j);
+                        }}
+                      >
+                        <Ionicons name="create-outline" size={20} color="#fff" />
+                        <Text style={{ color: "#fff", fontWeight: "800", fontSize: 16 }}>แก้ไขงานนี้</Text>
+                      </TouchableOpacity>
+                    )}
                     <View style={{ height: 30 }} />
                   </ScrollView>
+                );
+              })()}
+          </View>
+        </View>
+      </Modal>
+
+      {/* ---------- คัดลอกไป LINE (คัดลอกข้อความ / คัดลอกเป็นรูปเดียว · เหมือนเว็บ) ---------- */}
+      <Modal visible={!!lineJobs} animationType="slide" transparent onRequestClose={closeLineShare}>
+        <View style={[s.modalOverlay, { backgroundColor: colors.overlay }]}>
+          <View style={[s.detailSheet, { backgroundColor: colors.card }]}>
+            <View style={[s.modalHead, { borderBottomColor: colors.border }]}>
+              <Text style={[s.modalTitle, { color: colors.text }]}>คัดลอกไป LINE</Text>
+              <TouchableOpacity onPress={closeLineShare} accessibilityLabel="ปิด">
+                <Ionicons name="close" size={26} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+            {lineJobs &&
+              (() => {
+                const text = lineShareTextOf(lineJobs);
+                const hasClip = !!clipboardModule();
+                const canImage = hasClip && canShot() && linePhotos.length > 0;
+                const waiting = lineLoading || !!lineBusy;
+                const cols = lineGridCols(linePhotos.length);
+                const cell = Math.floor((LINE_SHOT_WIDTH - 20 - 4 * (cols - 1)) / cols);
+                return (
+                  <View style={{ flex: 1 }}>
+                    {/* ภาพรวมที่จะถ่าย (ซ่อน · กล่องนอกโปร่งใส ตัวภาพทึบ) */}
+                    {lineShooting && (
+                      <View pointerEvents="none" style={{ position: "absolute", left: 0, top: 0, opacity: 0 }}>
+                        <View ref={lineShotRef} collapsable={false} style={{ width: LINE_SHOT_WIDTH, padding: 10, backgroundColor: "#ffffff" }}>
+                          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+                            {linePhotos.map((url) => (
+                              <Image
+                                key={url}
+                                source={{ uri: url }}
+                                style={{ width: cell, height: cell, backgroundColor: "#e2e8f0" }}
+                                resizeMode="cover"
+                                onLoadEnd={lineShotLoaded}
+                              />
+                            ))}
+                          </View>
+                        </View>
+                      </View>
+                    )}
+                    <ScrollView style={{ padding: 16 }} showsVerticalScrollIndicator={false}>
+                      <View style={[s.detailDescBox, { borderColor: colors.border, marginTop: 0 }]}>
+                        <Text selectable style={{ fontSize: 14, lineHeight: 22, color: colors.text }}>
+                          {text}
+                        </Text>
+                      </View>
+                      {lineLoading ? (
+                        <ActivityIndicator color={colors.primary} style={{ marginVertical: 12 }} />
+                      ) : linePhotos.length ? (
+                        <>
+                          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }} style={{ marginTop: 10 }}>
+                            {linePhotos.map((url) => (
+                              <Image key={url} source={{ uri: url }} style={{ width: 72, height: 72, borderRadius: 8, backgroundColor: colors.bgSecondary }} />
+                            ))}
+                          </ScrollView>
+                          <Text style={[s.hint, { color: colors.textSecondary }]}>รูป {linePhotos.length} รูป</Text>
+                        </>
+                      ) : (
+                        <Text style={[s.hint, { color: colors.textSecondary, marginTop: 10 }]}>งานนี้ยังไม่มีรูป คัดลอกได้แค่ข้อความ</Text>
+                      )}
+
+                      {hasClip ? (
+                        <>
+                          <TouchableOpacity
+                            style={[s.saveBtn, { backgroundColor: "#06c755", marginTop: 8 }, lineDone.includes("text") && { opacity: 0.55 }]}
+                            onPress={lineCopyText}
+                            disabled={waiting}
+                          >
+                            <Text style={{ color: "#fff", fontWeight: "800", fontSize: 15 }}>{canImage ? "1. " : ""}คัดลอกข้อความ</Text>
+                          </TouchableOpacity>
+                          {canImage && (
+                            <TouchableOpacity
+                              style={[s.saveBtn, { backgroundColor: "#06c755", marginTop: 8 }, lineDone.includes("img") && { opacity: 0.55 }]}
+                              onPress={lineCopyImage}
+                              disabled={waiting}
+                            >
+                              <Text style={{ color: "#fff", fontWeight: "800", fontSize: 15 }}>2. คัดลอกรูปภาพ</Text>
+                            </TouchableOpacity>
+                          )}
+                        </>
+                      ) : (
+                        <Text style={{ color: colors.warn, fontSize: 13, marginTop: 10 }}>
+                          อัปเดตแอปเวอร์ชันใหม่เพื่อกดคัดลอก · ตอนนี้กดค้างที่ข้อความเพื่อคัดลอก
+                        </Text>
+                      )}
+
+                      {!!lineBusy && (
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: 10 }}>
+                          <ActivityIndicator size="small" color={colors.primary} />
+                          <Text style={{ color: colors.textSecondary, fontSize: 13 }}>{lineBusy}</Text>
+                        </View>
+                      )}
+                      {!!lineStatus && (
+                        <Text style={{ color: lineStatus.bad ? colors.bad : colors.ok, fontSize: 13, marginTop: 10 }}>{lineStatus.text}</Text>
+                      )}
+                      <Text style={[s.hint, { color: colors.textSecondary, marginTop: 10 }]}>
+                        {canImage ? "กด 1 วางในแชท LINE แล้วกด 2 วางต่อในแชทเดิม · " : ""}วาง: กดค้างที่ช่องพิมพ์ในแชท LINE → วาง
+                      </Text>
+                      <View style={{ height: 30 }} />
+                    </ScrollView>
+                  </View>
                 );
               })()}
           </View>
@@ -2846,23 +3153,23 @@ function GpsButton({ url, label, s }: any) {
   );
 }
 
-// ช่องของส่ง: เลขใบ + สถานะ · แตะ = หน้าคนขับ (ไม่มีใบ = แตะไม่ได้)
+// ช่องของส่ง: กล่องแบบคอลัมน์ "ของส่ง" บนเว็บ (fm_jobs.php .do-cell · ผู้ใช้สั่ง 28 พ.ย. 69)
+//   กรอบเส้นบาง · บรรทัดบน = เลขใบตัวหนา · บรรทัดล่าง = สถานะสีตามผล (รอ = ส้ม · ครบ = เขียว · มีปัญหา = แดง) · แตะ = หน้าคนขับ
+//   ยังไม่มีใบ = ข้อความเทาเฉย ๆ แตะไม่ได้ (เหมือนเว็บ)
 function DeliveryChip({ info, toneColor, onPress, colors }: any) {
-  const [fg, bg] = info.tone === "muted" ? [colors.textSecondary, colors.bgSecondary] : toneColor(info.tone);
-  const body = (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: bg, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6, alignSelf: "flex-start", marginTop: 6 }}>
-      <Ionicons name="cube-outline" size={13} color={fg} />
-      <Text style={{ color: fg, fontSize: 12, fontWeight: "700" }}>
-        {info.no ? `ใบส่ง ${info.no} · ` : ""}
-        {info.text}
-      </Text>
-      {!!info.no && <Ionicons name="chevron-forward" size={12} color={fg} />}
-    </View>
-  );
-  if (!info.no) return body;
+  if (!info.no) {
+    return <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 6 }}>{info.text}</Text>;
+  }
+  const [fg] = toneColor(info.tone);
   return (
-    <TouchableOpacity onPress={() => onPress(info.no)} accessibilityLabel={`เปิดหน้าคนขับ ใบส่ง ${info.no}`}>
-      {body}
+    <TouchableOpacity
+      onPress={() => onPress(info.no)}
+      activeOpacity={0.6}
+      accessibilityLabel={`เปิดหน้าบันทึกส่งของ ใบส่ง ${info.no}`}
+      style={{ alignSelf: "flex-start", marginTop: 6, borderWidth: 1, borderColor: colors.border, borderRadius: 8, backgroundColor: colors.card, paddingHorizontal: 10, paddingVertical: 6, gap: 3 }}
+    >
+      <Text style={{ color: colors.text, fontSize: 13, fontWeight: "700" }}>{info.no}</Text>
+      <Text style={{ color: fg, fontSize: 12, fontWeight: "700" }}>{info.text}</Text>
     </TouchableOpacity>
   );
 }
@@ -2901,6 +3208,7 @@ function JobCard({
   onChangeStatus,
   onOpenProof,
   onOpenDetail,
+  onShareLine,
 }: any) {
   const meta = STATUS_META[(job.status as JobStatus) in STATUS_META ? (job.status as JobStatus) : "pending"];
   const proofs = proofUrls(job.proof_image);
@@ -3035,15 +3343,24 @@ function JobCard({
             <Text style={[s.actionTxt, { color: "#10b981" }]}>รูป{proofs.length > 1 ? ` ${proofs.length}` : ""}</Text>
           </TouchableOpacity>
         )}
+        <TouchableOpacity style={s.actionBtn} onPress={onShareLine} accessibilityLabel="คัดลอกไป LINE">
+          <FontAwesome5 name="line" brand size={15} color="#06c755" />
+          <Text style={[s.actionTxt, { color: "#06c755" }]}>LINE</Text>
+        </TouchableOpacity>
         <View style={{ flex: 1 }} />
-        <TouchableOpacity style={s.actionBtn} onPress={onEdit}>
-          <Ionicons name="create-outline" size={16} color={colors.primary} />
-          <Text style={[s.actionTxt, { color: colors.primary }]}>แก้ไข</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={s.actionBtn} onPress={onDelete}>
-          <Ionicons name="trash-outline" size={16} color="#ef4444" />
-          <Text style={[s.actionTxt, { color: "#ef4444" }]}>ลบ</Text>
-        </TouchableOpacity>
+        {/* ไม่มีสิทธิ์ = ไม่ส่ง onEdit / onDelete มา = ไม่แสดงปุ่ม */}
+        {!!onEdit && (
+          <TouchableOpacity style={s.actionBtn} onPress={onEdit}>
+            <Ionicons name="create-outline" size={16} color={colors.primary} />
+            <Text style={[s.actionTxt, { color: colors.primary }]}>แก้ไข</Text>
+          </TouchableOpacity>
+        )}
+        {!!onDelete && (
+          <TouchableOpacity style={s.actionBtn} onPress={onDelete}>
+            <Ionicons name="trash-outline" size={16} color="#ef4444" />
+            <Text style={[s.actionTxt, { color: "#ef4444" }]}>ลบ</Text>
+          </TouchableOpacity>
+        )}
       </View>
     </View>
   );

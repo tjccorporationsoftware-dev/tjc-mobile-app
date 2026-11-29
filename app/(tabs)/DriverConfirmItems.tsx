@@ -4,24 +4,32 @@
  * ข้อมูล: api_mobile.php get_delivery_detail (แต่ละบรรทัดมีช่อง form = กติกาเดียวกับเว็บ · includes/delivery_confirm_save.php)
  * บันทึก: api_mobile.php update_project_items → dci_save_delivery ตัวเดียวกับเว็บ
  *
- * ต่อรายการ: ยอดในใบ = ส่งจริง + ตีกลับ + ขาด
+ * ต่อรายการ: ยอดในใบ = ส่งจริง + ตีกลับ + ไม่ตรงสเปค + ขาด
  *   ส่งจริง = กรอก (เริ่มที่ยอดเต็ม) · ตีกลับ = กรอกเอง (กลับคลัง / ส่งซ่อมร้านนอก + ชื่อร้าน) · ขาด = คิดให้อัตโนมัติ แก้ไม่ได้
+ *   ไม่ตรงสเปค (28 พ.ย. 69 ตามเว็บ): ของกลับมากับรถเข้าคลัง · ต้องใส่หมายเหตุว่าไม่ตรงยังไง + รูปรายการนี้ · ตีกลับรายการเดียวกันส่งซ่อมไม่ได้
+ *   ตีกลับ / ไม่ตรงสเปค เพิ่ม = ลดส่งจริงเท่ากัน · ลด = คืนให้ส่งจริง (เว็บ moveFromActual) · ส่งจริงเพิ่มเกินที่ว่าง = ลดไม่ตรงสเปคก่อนแล้วตีกลับ
+ * ปิดจบบิล (29 พ.ย. 69 เอากลับมาแบบใหม่ เหมือนเว็บ): รายการที่ยังไม่บันทึกส่ง = ขาด กลับไปค้างที่หน้าเช็คของส่ง + แสดงคนปิด/เวลา · ยกเลิกได้
  *   ติ๊กรายการที่ส่งรอบนี้ (ใบเดียวไปหลายคัน): ไม่ติ๊ก = ยังรอส่ง คันอื่น/รอบหน้าบันทึกต่อได้ · ติ๊กรายการหลัก = รายการย่อยที่ตามมาติ๊กด้วย
  *   รายการที่หน้าเช็คของส่งรับทราบของขาดแล้ว = ล็อกจำนวน (เพิ่มรูปได้)
  * รับของคืน / นำกลับ (เว็บ 23 พ.ย. 69 "เอาไว้บนสุดของบันทึกส่งของ กดหน้าเดียวกัน"): ติ๊กบนสุดของฟอร์ม บันทึกพร้อมส่งของ (returns_data)
  *   รายการห้ามส่งต้องติ๊กนำกลับก่อนบันทึก · ฟอร์มแก้ไขเอาติ๊กออก = ยกเลิกรับคืน · ลืมติ๊กตอนบันทึก ติ๊กย้อนหลังในฟอร์มแก้ไขของใบล่าสุดได้
  * ฟอร์มแก้ไข: เริ่มติ๊กทุกรายการ เอาติ๊กออก = กลับเป็นรอส่ง (unsend_ids) · คลังรับของตีกลับแล้ว/รับทราบของขาดแล้ว = ล็อกติ๊ก
  * รูปรวมต่อหน้างาน: ส่งของ (บังคับอย่างน้อย 1 รูป) · ของตีกลับ (มีตีกลับ ต้องมีตอนบันทึกครั้งแรก) · ของขาด (มีขาด ต้องมีรูปของขาดอย่างน้อย 1 รูป รวม/รายรายการ) · งานเพิ่มเติม
- * หน้ารายการ: แถวไม่มีรูปย่อ ปุ่มเล็ก "รูปจัดของ N / รูปของขาด N" กดดูรูปใหญ่ · หลักฐานการส่ง (รูปรวม) แสดงครั้งเดียวต่อหน้างาน
+ * หน้ารายการ (จัดใหม่ 29 พ.ย. 69 "ป้ายส่งจริง/ไม่ตรงสเปค/ตีกลับให้เป็นระเบียบ"): ชื่อ / สถานะ + รุ่น ซ้าย · กล่อง "ในใบ" กว้างคงที่ขวา
+ *   (รายการย่อยเยื้องเข้า + ↳) → แถบแยกยอด 4 ช่องคงที่
+ *   (เฉพาะส่งไม่ครบ/ส่งซ่อม) → รายละเอียดแบบ ป้าย : ค่า (กลับคลัง/ส่งซ่อม+ร้าน · หมายเหตุไม่ตรงสเปค · รับทราบแล้ว · หมายเหตุ)
+ *   → ปุ่มดูรูป "รูปจัดของ N / รูปของขาด N / รูปไม่ตรงสเปค N" แถวล่างสุด · แถวไม่มีรูปย่อ
+ * หลักฐานการส่ง (รูปรวม) แสดงครั้งเดียวต่อหน้างาน: หัวหมวดสีตามประเภท | จำนวนรูป + ตารางรูป 4 ช่อง (PhotoGrid · เกิน 8 = "+N")
  * ไม่ใช้ไอคอนประดับ (ตัวอักษร + สีบอกสถานะ)
  */
 import * as ImagePicker from "expo-image-picker";
 import { LinearGradient } from "expo-linear-gradient";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useNavigation } from "expo-router";
 import { ChevronLeft } from "lucide-react-native";
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   Alert,
+  BackHandler,
   Image,
   KeyboardAvoidingView,
   Linking,
@@ -36,6 +44,7 @@ import {
   View,
 } from "react-native";
 import axios from "axios";
+import { useKeyboardAwareScroll } from "../../components/useKeyboardAwareScroll";
 import { API_BASE, IMG_BASE_URL } from "../../constants/config";
 
 // ---------- ชนิดข้อมูล ----------
@@ -62,6 +71,13 @@ type Line = {
   missing_acked: boolean;
   missing_ack_by: string;
   return_received?: number; // คลังรับของตีกลับของบรรทัดนี้แล้ว (ฟอร์มแก้ไขเอาติ๊กออกไม่ได้)
+  // ไม่ตรงสเปค (dci_line_view · เซิร์ฟเวอร์รุ่นเก่าไม่มี = 0)
+  spec_qty: number;
+  spec_note: string;
+  spec_image: string | null;
+  spec_acked: boolean;
+  spec_received: number; // คลังรับคืนของไม่ตรงสเปคแล้ว = ล็อกจำนวน
+  spec_ack_by: string;
 };
 /** รับคืน 1 แถวในฟอร์ม (data-returns ของเว็บ) */
 type RetState = { id: number; name: string; unit: string; reason: string; must: boolean; late: boolean; max: number; qty: string; on: boolean; wasPicked: boolean; by: string };
@@ -69,7 +85,8 @@ type Photo = { src: string; cap: string };
 type ExtraPhoto = { src: string; by: string; at: string };
 type ExtraSub = { id: number; name: string; qty: number; unit: string; parent: string; photos: ExtraPhoto[] };
 type Extras = { project: number; round: number; photos: Record<string, ExtraPhoto[]>; subs: Record<string, ExtraSub[]>; other_subs: ExtraSub[]; sub_photos: Record<string, ExtraPhoto[]> };
-type LineState = { on: boolean; a: string; b: string; type: ReturnType_; shop: string; note: string; miss: string[] };
+/** s = ไม่ตรงสเปค · specNote = ไม่ตรงยังไง · spec = รูปของไม่ตรงสเปครายการนี้ */
+type LineState = { on: boolean; a: string; b: string; s: string; type: ReturnType_; shop: string; note: string; miss: string[]; specNote: string; spec: string[] };
 type FormState = {
   edit: boolean;
   ids: number[];
@@ -84,6 +101,13 @@ type FormState = {
   busy: boolean;
 };
 type Project = { key: string; rows: any[] };
+/** สถานะปิดจบบิล (ddc_state) · jobs/open/pending/must/closed_at = ช่องเดิม · ที่เหลือมีเฉพาะเซิร์ฟเวอร์ใหม่ */
+type JobState = {
+  jobs: number; open: number; pending: number; must: number; closed_at: string;
+  lines?: number; pending_names?: string[]; closed?: boolean; closed_by?: string; closed_on?: string; missing_count?: number; auto_closed?: boolean;
+  // คนกดบันทึกส่ง / บันทึกแก้ไขล่าสุด (29 พ.ย. 69 · ชื่อจาก fullname ตอนบันทึก) · ใบที่บันทึกก่อนวันนี้ = ""
+  saved_by?: string; saved_on?: string; edited_by?: string; edited_on?: string;
+};
 
 const PENDING = "กำลังจัดส่ง";
 const MAX_NEW_FILES = 20; // php max_file_uploads
@@ -116,7 +140,12 @@ function toUri(v: string): string {
 function lineOf(row: any): Line {
   if (row && row.form) {
     const f = row.form;
-    return { ...f, max_qty: Number(f.max_qty) || 0, actual_qty: Number(f.actual_qty) || 0, returned_qty: Number(f.returned_qty) || 0, missing_qty: Number(f.missing_qty) || 0 };
+    return {
+      ...f,
+      max_qty: Number(f.max_qty) || 0, actual_qty: Number(f.actual_qty) || 0, returned_qty: Number(f.returned_qty) || 0, missing_qty: Number(f.missing_qty) || 0,
+      spec_qty: Number(f.spec_qty) || 0, spec_note: String(f.spec_note || ""), spec_image: f.spec_image || null, spec_acked: !!f.spec_acked,
+      spec_received: Number(f.spec_received) || 0, spec_ack_by: String(f.spec_ack_by || ""),
+    };
   }
   const isSub = !!row.sub_item_id || !!row.is_check_sub;
   let note = String(row.driver_note || "");
@@ -150,7 +179,21 @@ function lineOf(row: any): Line {
     missing_group_image: null,
     missing_acked: false,
     missing_ack_by: "",
+    spec_qty: 0,
+    spec_note: "",
+    spec_image: null,
+    spec_acked: false,
+    spec_received: 0,
+    spec_ack_by: "",
   };
+}
+
+/** ล็อกจำนวนของบรรทัด (เซิร์ฟเวอร์ไม่รับจำนวนใหม่ · เพิ่มรูปได้) '' = แก้ได้ · เหมือนเว็บ lockWhy */
+function qtyLockOf(ln: Line): string {
+  return [
+    ln.missing_acked ? "หน้าเช็คของส่งรับทราบของขาดแล้ว" : "",
+    ln.spec_acked ? "หน้าเช็คของส่งรับทราบของไม่ตรงสเปคแล้ว" : Number(ln.spec_received) > 0 ? "คลังรับคืนของไม่ตรงสเปคแล้ว" : "",
+  ].filter(Boolean).join(" · ");
 }
 
 /** สถานะบรรทัด → [ชื่อสี, ป้าย] (เหมือนเว็บ) */
@@ -169,6 +212,15 @@ const ST_COLOR: Record<string, { bar: string; bg: string; ink: string }> = {
   other: { bar: "#94a3b8", bg: "#f1f5f9", ink: "#334155" },
 };
 
+// สีของ 4 ยอดในรายการ — ชุดเดียวกับช่องกรอกในฟอร์ม (เขียว ส่งจริง · ส้ม ตีกลับ · ม่วง ไม่ตรงสเปค · แดง ขาด)
+const SPLIT_INK = { ok: "#047857", back: "#c2410c", spec: "#6d28d9", miss: "#b91c1c" };
+const SPLIT_CELLS = [
+  { key: "actual_qty", label: "ส่งจริง", ink: SPLIT_INK.ok, bg: "#f0fdf4" },
+  { key: "returned_qty", label: "ตีกลับ", ink: SPLIT_INK.back, bg: "#fff7ed" },
+  { key: "spec_qty", label: "ไม่ตรงสเปค", ink: SPLIT_INK.spec, bg: "#f5f3ff" },
+  { key: "missing_qty", label: "ขาด", ink: SPLIT_INK.miss, bg: "#fef2f2" },
+] as const;
+
 const thaiWhen = (at: string) => {
   const m = String(at || "").match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}:\d{2})/);
   return m ? `${m[3]}/${m[2]}/${Number(m[1]) + 543} ${m[4]}` : "";
@@ -182,10 +234,11 @@ type OpenViewer = (list: Photo[], index?: number) => void;
 function PicButton({ label, list, onOpen }: { label: string; list: Photo[]; onOpen: OpenViewer }) {
   if (!list.length) return null;
   return (
-    <TouchableOpacity style={s.picBtn} onPress={() => onOpen(list)} accessibilityRole="button" accessibilityLabel={`ดู${label} ${list.length} รูป`}>
-      <Text style={s.picBtnText}>
-        {label} <Text style={s.picBtnNum}>{list.length}</Text>
-      </Text>
+    <TouchableOpacity style={s.picBtn} onPress={() => onOpen(list)} activeOpacity={0.7} accessibilityRole="button" accessibilityLabel={`ดู${label} ${list.length} รูป`}>
+      <Text style={s.picBtnText}>{label}</Text>
+      <View style={s.picBtnNum}>
+        <Text style={s.picBtnNumText}>{list.length}</Text>
+      </View>
     </TouchableOpacity>
   );
 }
@@ -209,6 +262,42 @@ function Thumbs({ list, onOpen, onRemove }: { list: string[]; onOpen: OpenViewer
   );
 }
 
+// ตารางรูปหลักฐานการส่ง: 4 ช่องสี่เหลี่ยมจัตุรัสเท่ากันเต็มความกว้างการ์ด · เกิน 8 รูป ช่องสุดท้ายขึ้น "+N" (กดแล้วดูต่อในตัวดูรูปได้ครบ)
+const GRID_COLS = 4;
+const GRID_GAP = 8;
+const GRID_MAX = 8;
+function PhotoGrid({ list, cap, onOpen }: { list: string[]; cap: string; onOpen: OpenViewer }) {
+  const [w, setW] = useState(0);
+  const size = w > 0 ? Math.floor((w - GRID_GAP * (GRID_COLS - 1)) / GRID_COLS) : 0;
+  const photos = list.map((src) => ({ src, cap }));
+  const shown = list.slice(0, GRID_MAX);
+  const hidden = list.length - shown.length;
+  return (
+    <View style={[s.grid, size === 0 && { minHeight: 72 }]} onLayout={(e) => setW(e.nativeEvent.layout.width)}>
+      {size > 0 &&
+        shown.map((uri, i) => {
+          const more = hidden > 0 && i === shown.length - 1;
+          return (
+            <TouchableOpacity
+              key={uri + i}
+              onPress={() => onOpen(photos, i)}
+              activeOpacity={0.8}
+              accessibilityRole="imagebutton"
+              accessibilityLabel={more ? `ดู${cap}ทั้งหมด ${list.length} รูป` : `ดู${cap} รูปที่ ${i + 1}`}
+            >
+              <Image source={{ uri }} style={[s.gridImg, { width: size, height: size }]} />
+              {more && (
+                <View style={s.gridMore}>
+                  <Text style={s.gridMoreText}>+{hidden + 1}</Text>
+                </View>
+              )}
+            </TouchableOpacity>
+          );
+        })}
+    </View>
+  );
+}
+
 function Picker({ title, hint, tone, list, onAdd, onRemove, onOpen, inset }: { title: string; hint?: string; tone: string; list: string[]; onAdd: () => void; onRemove: (i: number) => void; onOpen: OpenViewer; inset?: boolean }) {
   return (
     <View style={[s.picker, { borderColor: tone }, inset && { marginHorizontal: 0 }]}>
@@ -228,13 +317,14 @@ function Picker({ title, hint, tone, list, onAdd, onRemove, onOpen, inset }: { t
   );
 }
 
-function Stepper({ value, onChange, onStep, tone, disabled, label }: { value: string; onChange: (t: string) => void; onStep: (d: number) => void; tone: string; disabled: boolean; label: string }) {
+type FocusProps = { onFocus: () => void; onBlur: () => void };
+function Stepper({ value, onChange, onStep, tone, disabled, label, focusProps }: { value: string; onChange: (t: string) => void; onStep: (d: number) => void; tone: string; disabled: boolean; label: string; focusProps: FocusProps }) {
   return (
     <View style={[s.step, { borderColor: tone }, disabled && { opacity: 0.55 }]}>
       <TouchableOpacity style={s.stepBtn} onPress={() => onStep(-1)} disabled={disabled} accessibilityRole="button" accessibilityLabel={"ลด " + label}>
         <Text style={[s.stepBtnText, { color: tone }]}>−</Text>
       </TouchableOpacity>
-      <TextInput style={s.stepInput} value={value} onChangeText={onChange} keyboardType="decimal-pad" selectTextOnFocus editable={!disabled} accessibilityLabel={label} />
+      <TextInput {...focusProps} style={s.stepInput} value={value} onChangeText={onChange} keyboardType="decimal-pad" selectTextOnFocus editable={!disabled} accessibilityLabel={label} />
       <TouchableOpacity style={s.stepBtn} onPress={() => onStep(1)} disabled={disabled} accessibilityRole="button" accessibilityLabel={"เพิ่ม " + label}>
         <Text style={[s.stepBtnText, { color: tone }]}>+</Text>
       </TouchableOpacity>
@@ -242,15 +332,38 @@ function Stepper({ value, onChange, onStep, tone, disabled, label }: { value: st
   );
 }
 
+// หน้าที่เปิดใบส่งของได้ (ส่งชื่อตัวเองมาใน from) · ปุ่มย้อนกลับกลับไปหน้านั้น
+const BACK_FROM = ["DriverTasks", "site_item_check", "fm_jobs", "project_dashboard"];
+
 export default function DriverConfirmItems() {
-  const { do_no } = useLocalSearchParams();
-  const router = useRouter();
+  const { do_no, from } = useLocalSearchParams();
+  const navigation = useNavigation();
+  // พิมพ์ช่องไหนเลื่อนช่องนั้นขึ้นเหนือแป้น — ทุก TextInput ใน ScrollView หลักต้องมี {...kb.inputProps}
+  const kb = useKeyboardAwareScroll();
+  // ย้อนกลับ = หน้าก่อนหน้าที่มา (ผู้ใช้สั่ง 28 พ.ย. 69 · เดิมไปหน้าใบงานเสมอ · เว็บทำแบบเดียวกัน)
+  //   Drawer ย้อนกลับเองไปหน้าแรกของเมนู (backBehavior firstRoute) จึงให้หน้าที่เปิดส่ง from มา
+  //   navigate + merge = กลับหน้าเดิมค่าเดิม (หน้างาน/ตัวกรองที่เลือกไว้) · ไม่รู้ที่มา (เช่นเปิดจากแจ้งเตือน) = หน้าใบงาน
+  const goBack = useCallback(() => {
+    const target = typeof from === "string" && BACK_FROM.includes(from) ? from : "DriverTasks";
+    navigation.navigate({ name: target, merge: true } as never);
+  }, [from, navigation]);
+  // ปุ่มย้อนกลับของเครื่อง (Android) ไปที่เดียวกับปุ่มบนจอ
+  useFocusEffect(
+    useCallback(() => {
+      const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+        goBack();
+        return true;
+      });
+      return () => sub.remove();
+    }, [goBack])
+  );
   const [rows, setRows] = useState<any[]>([]);
   const [extras, setExtras] = useState<Extras>(EMPTY_EXTRAS);
   // ลิงก์แผนที่จากตารางจัดส่ง (GPS ปลายทาง) · ไม่มี = ไม่มีปุ่มเปิดแผนที่ (20 พ.ย. 69 ตามเว็บ)
   const [mapLink, setMapLink] = useState("");
-  // ปิดจ๊อบบิลนี้ = งานตารางงานขนส่งของใบนี้ส่งเสร็จแล้ว (เว็บ 21 พ.ย. 69 "ปิดงานจริง") · jobs 0 = ไม่มีปุ่ม
-  const [job, setJob] = useState<{ jobs: number; open: number; pending: number; must: number; closed_at: string } | null>(null);
+  // ปิดจบบิล (ผู้ใช้สั่ง 29 พ.ย. 69 เอากลับมา · api_mobile.php get_delivery_detail job = includes/delivery_close.php ddc_state)
+  //   ปิด = รายการที่ยังไม่บันทึกส่งเป็น "ขาด" กลับไปค้างที่หน้าเช็คของส่ง + จดคนปิด · เซิร์ฟเวอร์ตัวเก่าไม่มี closed/closed_by = แสดงแบบเดิม
+  const [job, setJob] = useState<JobState | null>(null);
   const [jobBusy, setJobBusy] = useState(false);
   const [forms, setForms] = useState<Record<string, FormState>>({});
   const [viewer, setViewer] = useState<{ list: Photo[]; index: number } | null>(null);
@@ -355,14 +468,18 @@ export default function DriverConfirmItems() {
       const ln = lineOf(r);
       const a = edit ? Math.min(ln.max_qty, ln.actual_qty) : ln.max_qty;
       const b = edit ? Math.min(round2(ln.max_qty - a), ln.returned_qty) : 0;
+      const sp = edit ? Math.min(round2(ln.max_qty - a - b), ln.spec_qty) : 0;
       lines[ln.id] = {
         on: edit, // บันทึกครั้งแรกเริ่มไม่ติ๊ก (ใบเดียวหลายคัน) · แก้ไขเริ่มติ๊กทุกรายการ เอาติ๊กออก = กลับเป็นรอส่ง
         a: fmt(a),
         b: b ? fmt(b) : "0",
+        s: sp > 0 ? fmt(sp) : "0",
         type: ln.return_type,
         shop: ln.repair_shop,
         note: ln.note,
         miss: edit ? splitList(ln.missing_image).map(toUri) : [],
+        specNote: edit ? ln.spec_note : "",
+        spec: edit ? splitList(ln.spec_image).map(toUri) : [],
       };
     });
     // รูปรวม/งานเพิ่มเติม: รวมจากทุกบรรทัด (สองคันบันทึกคนละครั้ง รูปของแต่ละคันอยู่คนละบรรทัด)
@@ -405,7 +522,7 @@ export default function DriverConfirmItems() {
     patchForm(key, (f) => ({ ...f, error: "", lines: { ...f.lines, [id]: { ...f.lines[id], ...change } } }));
 
   // ฟอร์มแก้ไข: เอาติ๊กออกไม่ได้เพราะอะไร ('' = เอาออกได้ · เซิร์ฟเวอร์ตรวจซ้ำ dci_unsend_check)
-  const lockOf = (f: FormState, ln: Line) => (!f.edit ? "" : ln.missing_acked ? "หน้าเช็คของส่งรับทราบของขาดแล้ว" : Number(ln.return_received) > 0 ? "คลังรับของตีกลับแล้ว" : "");
+  const lockOf = (f: FormState, ln: Line) => (!f.edit ? "" : qtyLockOf(ln) || (Number(ln.return_received) > 0 ? "คลังรับของตีกลับแล้ว" : ""));
   const patchRet = (key: string, id: number, change: Partial<RetState>) =>
     patchForm(key, (f) => ({ ...f, error: "", rets: f.rets.map((r) => (r.id === id ? { ...r, ...change } : r)) }));
   const retQty = (r: RetState) => {
@@ -417,32 +534,60 @@ export default function DriverConfirmItems() {
   const toggleLine = (_project: Project, key: string, id: number, on: boolean) =>
     patchForm(key, (f) => ({ ...f, lines: { ...f.lines, [id]: { ...f.lines[id], on } }, error: "" }));
 
-  // ส่งจริงไม่เกินที่ต้องส่ง · ตีกลับไม่เกินที่เหลือหลังส่งจริง · ขาดคิดใหม่ทันที
+  // ขาด = ยอดในใบ − ส่งจริง − ตีกลับ − ไม่ตรงสเปค (คิดใหม่ทันที)
+  const numOr0 = (t: string) => {
+    const n = parseNum(t);
+    return n == null || Number.isNaN(n) ? 0 : n;
+  };
   const missOf = (st: LineState, ln: Line): number | null => {
     const a = parseNum(st.a);
-    const b = parseNum(st.b);
     if (a == null || Number.isNaN(a)) return null;
-    return Math.max(0, round2(ln.max_qty - a - (b == null || Number.isNaN(b) ? 0 : b)));
+    return Math.max(0, round2(ln.max_qty - a - numOr0(st.b) - numOr0(st.s)));
   };
-  const setQty = (key: string, ln: Line, st: LineState, which: "a" | "b", text: string) => {
+  // ไม่ตรงสเปคกลับคลัง → ตีกลับรายการเดียวกันส่งซ่อมไม่ได้ (เว็บ keepWarehouse)
+  const typeFor = (st: LineState, b: number, sp: number): ReturnType_ => (sp > 0 && b > 0 && st.type === "repair" ? "warehouse" : st.type);
+  // ส่งจริงเพิ่มจนเกินที่ว่าง = ลดไม่ตรงสเปคก่อน แล้วค่อยตีกลับ (ขาดลดก่อนเสมอ · ตามโค้ดเว็บ fitAfterActual)
+  const fitAfter = (ln: Line, a: number, b: number, sp: number): [number, number] => {
+    const room = round2(ln.max_qty - a);
+    const nb = Math.min(b, room);
+    return [nb, Math.min(sp, round2(room - nb))];
+  };
+  // ตีกลับ / ไม่ตรงสเปค ตั้งเป็น want: เพิ่ม = ลดส่งจริงเท่ากัน · ลด = คืนให้ส่งจริง · ไม่เกินยอดในใบ − อีกช่อง (เว็บ moveFromActual)
+  //   ส่งจริงเหลือ 0 แล้วยังเพิ่ม = เอาจากขาด · คืน [ส่งจริงใหม่, ค่าใหม่, ถูกตัดลงไหม]
+  const moveFrom = (ln: Line, a: number, cur: number, other: number, want: number): [number, number, boolean] => {
+    const cap = round2(ln.max_qty - other);
+    const next = Math.min(cap, Math.max(0, round2(want)));
+    const delta = round2(next - cur);
+    return [delta > 0 ? round2(a - Math.min(a, delta)) : round2(a - delta), next, want > cap];
+  };
+  const setQty = (key: string, ln: Line, st: LineState, which: "a" | "b" | "s", text: string) => {
     const clean = text.replace(/[^0-9.]/g, "");
-    let a = which === "a" ? clean : st.a;
-    let b = which === "b" ? clean : st.b;
-    const an = parseNum(a);
-    if (which === "a" && an != null && !Number.isNaN(an) && an > ln.max_qty) a = fmt(ln.max_qty);
-    const room = round2(ln.max_qty - (parseNum(a) || 0));
-    const bn = parseNum(b);
-    if (bn != null && !Number.isNaN(bn) && bn > room) b = fmt(room);
-    patchLine(key, ln.id, { a, b });
+    const n = parseNum(clean);
+    let a = numOr0(st.a);
+    let b = numOr0(st.b);
+    let sp = numOr0(st.s);
+    if (which === "a") {
+      if (n == null || Number.isNaN(n)) return patchLine(key, ln.id, { a: clean }); // กำลังพิมพ์ / ว่าง = ยังไม่ย้ายยอด
+      a = Math.min(ln.max_qty, n);
+      [b, sp] = fitAfter(ln, a, b, sp);
+      return patchLine(key, ln.id, { a: n > ln.max_qty ? fmt(a) : clean, b: fmt(b), s: fmt(sp), type: typeFor(st, b, sp) });
+    }
+    if (n != null && Number.isNaN(n)) return patchLine(key, ln.id, { [which]: clean } as Partial<LineState>);
+    const [na, next, cut] = which === "b" ? moveFrom(ln, a, b, sp, n ?? 0) : moveFrom(ln, a, sp, b, n ?? 0);
+    if (which === "b") b = next;
+    else sp = next;
+    patchLine(key, ln.id, { a: fmt(na), [which]: cut ? fmt(next) : clean, type: typeFor(st, b, sp) } as Partial<LineState>);
   };
-  const stepQty = (key: string, ln: Line, st: LineState, which: "a" | "b", delta: number) => {
-    let a = parseNum(st.a) || 0;
-    let b = parseNum(st.b) || 0;
+  const stepQty = (key: string, ln: Line, st: LineState, which: "a" | "b" | "s", delta: number) => {
+    let a = numOr0(st.a);
+    let b = numOr0(st.b);
+    let sp = numOr0(st.s);
     if (which === "a") {
       a = Math.min(ln.max_qty, Math.max(0, round2(a + delta)));
-      b = Math.min(b, round2(ln.max_qty - a));
-    } else b = Math.min(round2(ln.max_qty - a), Math.max(0, round2(b + delta)));
-    patchLine(key, ln.id, { a: fmt(a), b: fmt(b) });
+      [b, sp] = fitAfter(ln, a, b, sp);
+    } else if (which === "b") [a, b] = moveFrom(ln, a, b, sp, b + delta);
+    else [a, sp] = moveFrom(ln, a, sp, b, sp + delta);
+    patchLine(key, ln.id, { a: fmt(a), b: fmt(b), s: fmt(sp), type: typeFor(st, b, sp) });
   };
 
   // ถ่าย/เลือกรูป → เพิ่มเข้า list ที่กำหนด
@@ -470,32 +615,6 @@ export default function DriverConfirmItems() {
     ]);
   };
 
-  // ปิดจ๊อบ / ยกเลิกปิดจ๊อบ (api_mobile.php close_delivery_job · เหมือนเว็บ close_job/reopen_job)
-  const runJob = (reopen: boolean) => {
-    Alert.alert(reopen ? "ยกเลิกปิดจ๊อบ?" : "ปิดจ๊อบบิลนี้?", reopen ? 'งานในตารางงานขนส่งของใบนี้จะกลับเป็น "กำลังส่ง"' : 'งานในตารางงานขนส่งของใบนี้จะเป็น "ส่งเสร็จแล้ว"', [
-      { text: "ไม่ใช่", style: "cancel" },
-      {
-        text: reopen ? "ยกเลิกปิดจ๊อบ" : "ปิดจ๊อบ",
-        onPress: async () => {
-          setJobBusy(true);
-          try {
-            const form = new FormData();
-            form.append("do_no", String(do_no));
-            form.append("reopen", reopen ? "1" : "0");
-            const res = await axios.post(`${API_BASE}/api_mobile.php?action=close_delivery_job`, form, { headers: { "Content-Type": "multipart/form-data" } });
-            if (res.data?.status !== "success") throw new Error(res.data?.message || "บันทึกไม่สำเร็จ");
-            if (res.data.job) setJob(res.data.job);
-            Alert.alert(reopen ? "ยกเลิกปิดจ๊อบแล้ว" : "ปิดจ๊อบแล้ว", reopen ? "" : "งานในตารางงานขนส่งส่งเสร็จแล้ว");
-          } catch (err: any) {
-            Alert.alert("ปิดจ๊อบไม่สำเร็จ", err?.message || "บันทึกไม่สำเร็จ");
-          } finally {
-            setJobBusy(false);
-          }
-        },
-      },
-    ]);
-  };
-
   const getUser = async (): Promise<{ fullname: string; role: string }> => {
     try {
       const AsyncStorage = require("@react-native-async-storage/async-storage").default;
@@ -510,6 +629,77 @@ export default function DriverConfirmItems() {
     return { fullname: "", role: "staff" };
   };
 
+  // ปิดจบบิล / ยกเลิก (api_mobile.php close_delivery_job · ส่งชื่อคนปิด) · ถามก่อนพร้อมรายการที่จะเป็นขาด
+  const postJob = async (reopen: boolean) => {
+    const user = await getUser();
+    const form = new FormData();
+    form.append("do_no", String(do_no));
+    form.append("reopen", reopen ? "1" : "0");
+    form.append("fullname", user.fullname);
+    const res = await axios.post(`${API_BASE}/api_mobile.php?action=close_delivery_job`, form, { headers: { "Content-Type": "multipart/form-data" } });
+    if (res.data?.status !== "success") throw new Error(res.data?.message || "บันทึกไม่สำเร็จ");
+    if (res.data.job) setJob(res.data.job);
+    return res.data;
+  };
+  const runClose = () => {
+    if (!job || jobBusy) return;
+    const left = Number(job.pending) || 0;
+    const all = Number(job.lines) || rows.length;
+    const names = job.pending_names || [];
+    const list = names.slice(0, 12).map((n, i) => `${i + 1}. ${n}`).join("\n") + (names.length > 12 ? `\nและอีก ${names.length - 12} รายการ` : "");
+    Alert.alert(
+      "ปิดจบบิลนี้?",
+      left > 0
+        ? `ส่งแล้ว ${all - left} จาก ${all} รายการ · ขาด ${left} รายการ\nรายการที่ยังไม่บันทึกส่งจะเป็น "ขาด" กลับไปค้างที่หน้าเช็คของส่ง (รอรับทราบ)${list ? "\n\n" + list : ""}`
+        : 'บันทึกส่งครบทุกรายการแล้ว · งานในตารางงานขนส่งของใบนี้จะเป็น "ส่งเสร็จแล้ว"',
+      [
+        { text: "ยกเลิก", style: "cancel" },
+        {
+          text: left > 0 ? `ปิดจบบิล (ขาด ${left})` : "ปิดจบบิล",
+          style: left > 0 ? "destructive" : "default",
+          onPress: async () => {
+            setJobBusy(true);
+            try {
+              const d = await postJob(false);
+              Alert.alert("ปิดจบบิลแล้ว", Number(d.missing) > 0 ? `ขาด ${d.missing} รายการ กลับไปค้างที่หน้าเช็คของส่งแล้ว` : "งานในตารางงานขนส่งส่งเสร็จแล้ว");
+              fetchDeliveryDetail();
+            } catch (err: any) {
+              Alert.alert("ปิดจบบิลไม่สำเร็จ", err?.message || "บันทึกไม่สำเร็จ");
+            } finally {
+              setJobBusy(false);
+            }
+          },
+        },
+      ]
+    );
+  };
+  const runReopen = () => {
+    if (!job || jobBusy) return;
+    const missing = Number(job.missing_count) || 0;
+    Alert.alert(
+      "ยกเลิกปิดจบบิล?",
+      missing > 0 ? `รายการที่ขาดเพราะปิดบิล ${missing} รายการ จะกลับเป็นรอส่ง · งานในตารางงานขนส่งกลับเป็นกำลังส่ง` : "งานในตารางงานขนส่งของใบนี้จะกลับเป็นกำลังส่ง",
+      [
+        { text: "ไม่ใช่", style: "cancel" },
+        {
+          text: "ยกเลิกปิดจบบิล",
+          onPress: async () => {
+            setJobBusy(true);
+            try {
+              await postJob(true);
+              Alert.alert("ยกเลิกปิดจบบิลแล้ว");
+              fetchDeliveryDetail();
+            } catch (err: any) {
+              Alert.alert("ยกเลิกไม่สำเร็จ", err?.message || "บันทึกไม่สำเร็จ");
+            } finally {
+              setJobBusy(false);
+            }
+          },
+        },
+      ]
+    );
+  };
+
   // ตรวจก่อนบันทึก (เหมือนเว็บ) → ข้อความผิด หรือ "" = ผ่าน
   const checkForm = (project: Project, f: FormState): string => {
     for (const r of f.rets) {
@@ -521,24 +711,34 @@ export default function DriverConfirmItems() {
     if (!on.length && !f.edit) return "ติ๊กรายการที่ส่งรอบนี้อย่างน้อย 1 รายการ";
     let anyBack = false;
     const missIds: number[] = [];
+    const specIds: number[] = [];
     for (const id of on) {
       const ln = lineOf(project.rows.find((r) => Number(r.id) === id));
       const st = f.lines[id];
-      if (ln.missing_acked) continue;
+      if (numOr0(st.s) > 0) specIds.push(id); // รูปไม่ตรงสเปคนับรวมไฟล์ใหม่ (บรรทัดล็อกจำนวนก็เพิ่มรูปได้)
+      if (qtyLockOf(ln)) continue; // ล็อกจำนวน = เซิร์ฟเวอร์ไม่รับจำนวนใหม่ ไม่ต้องตรวจ
       const a = parseNum(st.a);
       const b = parseNum(st.b);
+      const sp = parseNum(st.s);
       if (a == null || Number.isNaN(a)) return "กรอกจำนวนส่งจริงให้ถูกต้อง: " + ln.name;
       if (b != null && Number.isNaN(b)) return "จำนวนตีกลับไม่ถูกต้อง: " + ln.name;
+      if (sp != null && Number.isNaN(sp)) return "จำนวนไม่ตรงสเปคไม่ถูกต้อง: " + ln.name;
       if ((b || 0) > 0) {
         anyBack = true;
+        if (st.type === "repair" && (sp || 0) > 0) return "มีของไม่ตรงสเปค (กลับคลัง) ตีกลับรายการนี้ส่งซ่อมร้านนอกไม่ได้: " + ln.name;
         if (st.type === "repair" && !st.shop.trim()) return "ใส่ชื่อร้านซ่อม: " + ln.name;
+      }
+      // ไม่ตรงสเปค: ต้องบอกว่าไม่ตรงยังไง + รูปรายการนี้ (เหมือนเว็บ · เซิร์ฟเวอร์ตรวจซ้ำ)
+      if ((sp || 0) > 0) {
+        if (!st.specNote.trim()) return "ใส่หมายเหตุว่าไม่ตรงสเปคยังไง: " + ln.name;
+        if (!st.spec.length) return "ถ่ายรูปของไม่ตรงสเปคอย่างน้อย 1 รูป: " + ln.name;
       }
       if ((missOf(st, ln) || 0) > 0) missIds.push(id);
     }
     if (on.length && !f.proof.length) return "ถ่ายรูปรวมส่งของสำเร็จอย่างน้อย 1 รูป";
     if (anyBack && !f.edit && !f.back.length) return "มีของตีกลับ ถ่ายรูปรวมของตีกลับอย่างน้อย 1 รูป";
     if (missIds.length && !f.miss.length && !missIds.some((id) => f.lines[id].miss.length)) return "มีของขาด ถ่ายรูปของขาดในรายการที่ขาดอย่างน้อย 1 รูป";
-    const newFiles = [f.proof, f.back, f.miss, f.work, ...missIds.map((id) => f.lines[id].miss)].reduce((n, list) => n + list.filter((u) => !isKept(u)).length, 0);
+    const newFiles = [f.proof, f.back, f.miss, f.work, ...missIds.map((id) => f.lines[id].miss), ...specIds.map((id) => f.lines[id].spec)].reduce((n, list) => n + list.filter((u) => !isKept(u)).length, 0);
     if (newFiles > MAX_NEW_FILES) return `รูปใหม่ส่งได้ครั้งละไม่เกิน ${MAX_NEW_FILES} รูป (ตอนนี้ ${newFiles} รูป) ลบบางรูป แล้วกดแก้ไขเพิ่มรูปทีหลัง`;
     return "";
   };
@@ -586,6 +786,7 @@ export default function DriverConfirmItems() {
     patchForm(project.key, (x) => ({ ...x, busy: true, error: "" }));
     const lineById = (id: number) => lineOf(project.rows.find((r) => Number(r.id) === id));
     const missIds = on.filter((id) => (missOf(f.lines[id], lineById(id)) || 0) > 0);
+    const specIds = on.filter((id) => numOr0(f.lines[id].s) > 0);
     const form = new FormData();
     form.append(
       "items_data",
@@ -594,11 +795,14 @@ export default function DriverConfirmItems() {
           const ln = lineById(id);
           const st = f.lines[id];
           const b = parseNum(st.b) || 0;
+          const sp = numOr0(st.s);
           return {
             log_id: id,
             max_qty: ln.max_qty,
             actual_qty: parseNum(st.a) || 0,
             damaged_qty: b, // ตีกลับ (ขาดเซิร์ฟเวอร์คิดเอง)
+            spec_qty: sp, // ไม่ตรงสเปค (ส่งทุกบรรทัด · 0 = ไม่มี · แอปเก่าไม่ส่ง = เซิร์ฟเวอร์คงค่าเดิม)
+            spec_note: sp > 0 ? st.specNote.trim() : "",
             missing_qty: missOf(st, ln) || 0,
             note: st.note.trim(),
             return_type: b > 0 ? st.type : "warehouse",
@@ -640,6 +844,13 @@ export default function DriverConfirmItems() {
       appendFiles(f.lines[id].miss, `missing_item_image_${id}[]`);
     });
     form.append("kept_missing_item_images", JSON.stringify(keptMiss));
+    // รูปของไม่ตรงสเปครายรายการ: รูปเดิมที่ยังไม่ลบ + ใหม่ (spec_item_image_<log_id>[] · เหมือนเว็บ)
+    const keptSpec: Record<number, string[]> = {};
+    specIds.forEach((id) => {
+      keptSpec[id] = f.lines[id].spec.filter(isKept);
+      appendFiles(f.lines[id].spec, `spec_item_image_${id}[]`);
+    });
+    form.append("kept_spec_item_images", JSON.stringify(keptSpec));
     try {
       // axios (XHR) — fetch ของ Expo ไม่รองรับไฟล์แบบ { uri, name, type } ใน FormData
       const response = await axios.post(`${API_BASE}/api_mobile.php?action=update_project_items`, form, {
@@ -675,13 +886,14 @@ export default function DriverConfirmItems() {
   const renderForm = (project: Project, f: FormState) => {
     const lineById = (id: number) => lineOf(project.rows.find((r) => Number(r.id) === id));
     const on = f.ids.filter((id) => f.lines[id].on);
-    const stat = { full: 0, back: 0, miss: 0 };
+    const stat = { full: 0, back: 0, spec: 0, miss: 0 };
     on.forEach((id) => {
       const ln = lineById(id);
       const st = f.lines[id];
       const a = parseNum(st.a);
       if (a != null && !Number.isNaN(a) && a >= ln.max_qty) stat.full++;
       if ((parseNum(st.b) || 0) > 0) stat.back++;
+      if (numOr0(st.s) > 0) stat.spec++;
       if ((missOf(st, ln) || 0) > 0) stat.miss++;
     });
     const allOn = on.length === f.ids.length;
@@ -734,6 +946,7 @@ export default function DriverConfirmItems() {
                 ) : (
                   <>
                     <TextInput
+                      {...kb.inputProps}
                       style={[s.retInput, !r.on && { opacity: 0.5 }]}
                       value={r.qty}
                       onChangeText={(t) => patchRet(key, r.id, { qty: t.replace(/[^0-9.]/g, "") })}
@@ -767,6 +980,7 @@ export default function DriverConfirmItems() {
             [`${on.length}/${f.ids.length}`, "ติ๊กส่ง", "#0f172a"],
             [String(stat.full), "ส่งครบ", "#059669"],
             [String(stat.back), "มีตีกลับ", stat.back ? "#ea580c" : "#94a3b8"],
+            [String(stat.spec), "ไม่ตรงสเปค", stat.spec ? "#7c3aed" : "#94a3b8"],
             [String(stat.miss), "มีขาด", stat.miss ? "#dc2626" : "#94a3b8"],
           ].map(([v, l, c]) => (
             <View key={l} style={s.stat}>
@@ -791,10 +1005,10 @@ export default function DriverConfirmItems() {
             </TouchableOpacity>
           </View>
         )}
-        {on.some((id) => !lineById(id).missing_acked && parseNum(f.lines[id].a) !== lineById(id).max_qty) && (
+        {on.some((id) => !qtyLockOf(lineById(id)) && parseNum(f.lines[id].a) !== lineById(id).max_qty) && (
           <TouchableOpacity
             style={s.fillAll}
-            onPress={() => patchForm(key, (x) => ({ ...x, lines: Object.fromEntries(x.ids.map((id) => [id, x.lines[id].on && !lineById(id).missing_acked ? { ...x.lines[id], a: fmt(lineById(id).max_qty), b: "0" } : x.lines[id]])) }))}
+            onPress={() => patchForm(key, (x) => ({ ...x, lines: Object.fromEntries(x.ids.map((id) => [id, x.lines[id].on && !qtyLockOf(lineById(id)) ? { ...x.lines[id], a: fmt(lineById(id).max_qty), b: "0", s: "0" } : x.lines[id]])) }))}
           >
             <Text style={s.fillAllText}>{f.edit ? "ส่งครบทุกรายการ" : "ส่งครบทุกรายการที่ติ๊ก"}</Text>
           </TouchableOpacity>
@@ -805,11 +1019,18 @@ export default function DriverConfirmItems() {
           const st = f.lines[id];
           const miss = missOf(st, ln);
           const b = parseNum(st.b) || 0;
+          const sp = numOr0(st.s);
           const a = parseNum(st.a);
-          const tone = !st.on ? "#cbd5e1" : miss == null ? "#94a3b8" : miss > 0 ? "#ef4444" : b > 0 ? "#f97316" : "#10b981";
+          const tone = !st.on ? "#cbd5e1" : miss == null ? "#94a3b8" : miss > 0 ? "#ef4444" : sp > 0 ? "#8b5cf6" : b > 0 ? "#f97316" : "#10b981";
           const pct = (n: number) => (ln.max_qty > 0 ? Math.max(0, Math.min(100, (n / ln.max_qty) * 100)) : 0);
-          const msg = miss == null ? "กรอกจำนวนส่งจริง" : miss === 0 && b === 0 ? "ส่งครบ" : ["ส่งจริง " + fmt(a || 0), b > 0 ? "ตีกลับ " + fmt(b) : "", miss > 0 ? "ขาด " + fmt(miss) : ""].filter(Boolean).join(" · ") + unitText(ln.unit);
-          const locked = ln.missing_acked;
+          const msg =
+            miss == null
+              ? "กรอกจำนวนส่งจริง"
+              : miss === 0 && b === 0 && sp === 0
+                ? "ส่งครบ"
+                : ["ส่งจริง " + fmt(a || 0), b > 0 ? "ตีกลับ " + fmt(b) : "", sp > 0 ? "ไม่ตรงสเปค " + fmt(sp) : "", miss > 0 ? "ขาด " + fmt(miss) : ""].filter(Boolean).join(" · ") + unitText(ln.unit);
+          const lockWhy = qtyLockOf(ln); // รับทราบของขาด/ไม่ตรงสเปคแล้ว หรือคลังรับคืนของไม่ตรงสเปคแล้ว = ล็อกจำนวน (เพิ่มรูปได้)
+          const locked = !!lockWhy;
           const tickLock = lockOf(f, ln);
           return (
             <View key={id} style={[s.fItem, !st.on && s.fItemOff, { borderLeftColor: tone }]}>
@@ -838,17 +1059,22 @@ export default function DriverConfirmItems() {
               {f.edit && !st.on && <Text style={s.retNote}>เอาติ๊กออก = กลับเป็นรอส่ง (ยังไม่ได้ส่ง)</Text>}
               {st.on && (
                 <View style={{ marginTop: 10 }}>
-                  {locked && <Text style={s.ackNote}>หน้าเช็คของส่งรับทราบของขาดแล้ว{ln.missing_ack_by ? ` (${ln.missing_ack_by})` : ""} · แก้จำนวนไม่ได้ เพิ่มรูปได้</Text>}
+                  {locked && <Text style={s.ackNote}>{lockWhy}{ln.missing_ack_by || ln.spec_ack_by ? ` (${ln.missing_ack_by || ln.spec_ack_by})` : ""} · แก้จำนวนไม่ได้ เพิ่มรูปได้</Text>}
+                  {/* 2 แถว: ส่งจริง | ตีกลับ · ไม่ตรงสเปค | ขาด (จอมือถือแคบ 4 ช่องแถวเดียวไม่พอ) */}
                   <View style={s.qtys}>
                     <View style={s.qty}>
                       <Text style={[s.qtyLabel, { color: "#047857" }]}>ส่งจริง</Text>
-                      <Stepper value={st.a} tone="#86efac" disabled={locked} label={"ส่งจริง " + ln.name} onChange={(t) => setQty(key, ln, st, "a", t)} onStep={(d) => stepQty(key, ln, st, "a", d)} />
+                      <Stepper focusProps={kb.inputProps} value={st.a} tone="#86efac" disabled={locked} label={"ส่งจริง " + ln.name} onChange={(t) => setQty(key, ln, st, "a", t)} onStep={(d) => stepQty(key, ln, st, "a", d)} />
                     </View>
                     <View style={s.qty}>
                       <Text style={[s.qtyLabel, { color: "#c2410c" }]}>ตีกลับ</Text>
-                      <Stepper value={st.b} tone="#fdba74" disabled={locked} label={"ตีกลับ " + ln.name} onChange={(t) => setQty(key, ln, st, "b", t)} onStep={(d) => stepQty(key, ln, st, "b", d)} />
+                      <Stepper focusProps={kb.inputProps} value={st.b} tone="#fdba74" disabled={locked} label={"ตีกลับ " + ln.name} onChange={(t) => setQty(key, ln, st, "b", t)} onStep={(d) => stepQty(key, ln, st, "b", d)} />
                     </View>
-                    <View style={s.qtyMiss}>
+                    <View style={s.qty}>
+                      <Text style={[s.qtyLabel, { color: "#6d28d9" }]}>ไม่ตรงสเปค</Text>
+                      <Stepper focusProps={kb.inputProps} value={st.s} tone="#c4b5fd" disabled={locked} label={"ไม่ตรงสเปค " + ln.name} onChange={(t) => setQty(key, ln, st, "s", t)} onStep={(d) => stepQty(key, ln, st, "s", d)} />
+                    </View>
+                    <View style={s.qty}>
                       <Text style={[s.qtyLabel, { color: "#b91c1c" }]}>ขาด</Text>
                       <View style={[s.missOut, (miss || 0) > 0 && s.missOutOn]}>
                         <Text style={[s.missOutText, !(miss || 0) && { color: "#94a3b8" }]} accessibilityLabel={`ขาด ${ln.name} ${miss == null ? "-" : fmt(miss)}`}>
@@ -860,12 +1086,13 @@ export default function DriverConfirmItems() {
                   <View style={s.meter}>
                     <View style={{ width: `${pct(a || 0)}%`, backgroundColor: "#10b981" }} />
                     <View style={{ width: `${pct(b)}%`, backgroundColor: "#f97316" }} />
+                    <View style={{ width: `${pct(sp)}%`, backgroundColor: "#8b5cf6" }} />
                     <View style={{ width: `${pct(miss || 0)}%`, backgroundColor: "#ef4444" }} />
                   </View>
                   <View style={s.msgRow}>
-                    <Text style={[s.msg, { color: miss == null ? "#64748b" : (miss || 0) > 0 ? "#b91c1c" : b > 0 ? "#c2410c" : "#047857" }]}>{msg}</Text>
-                    {!locked && !(miss === 0 && b === 0) && (
-                      <TouchableOpacity style={s.fill} onPress={() => patchLine(key, id, { a: fmt(ln.max_qty), b: "0" })}>
+                    <Text style={[s.msg, { color: miss == null ? "#64748b" : (miss || 0) > 0 ? "#b91c1c" : sp > 0 ? "#6d28d9" : b > 0 ? "#c2410c" : "#047857" }]}>{msg}</Text>
+                    {!locked && !(miss === 0 && b === 0 && sp === 0) && (
+                      <TouchableOpacity style={s.fill} onPress={() => patchLine(key, id, { a: fmt(ln.max_qty), b: "0", s: "0" })}>
                         <Text style={s.fillText}>ส่งครบ {fmt(ln.max_qty) + unitText(ln.unit)}</Text>
                       </TouchableOpacity>
                     )}
@@ -879,15 +1106,43 @@ export default function DriverConfirmItems() {
                             ["warehouse", "กลับคลัง"],
                             ["repair", "ส่งซ่อมร้านนอก"],
                           ] as [ReturnType_, string][]
-                        ).map(([t, label]) => (
-                          <TouchableOpacity key={t} style={[s.segBtn, st.type === t && s.segOn]} onPress={() => patchLine(key, id, { type: t })} disabled={locked} accessibilityRole="radio" aria-checked={st.type === t}>
-                            <Text style={[s.segText, st.type === t && s.segTextOn]}>{label}</Text>
-                          </TouchableOpacity>
-                        ))}
+                        ).map(([t, label]) => {
+                          const off = locked || (t === "repair" && sp > 0); // มีไม่ตรงสเปค (กลับคลัง) = ส่งซ่อมไม่ได้
+                          return (
+                            <TouchableOpacity key={t} style={[s.segBtn, st.type === t && s.segOn, t === "repair" && sp > 0 && { opacity: 0.45 }]} onPress={() => patchLine(key, id, { type: t })} disabled={off} accessibilityRole="radio" aria-checked={st.type === t}>
+                              <Text style={[s.segText, st.type === t && s.segTextOn]}>{label}</Text>
+                            </TouchableOpacity>
+                          );
+                        })}
                       </View>
+                      {sp > 0 && <Text style={s.specHint}>มีของไม่ตรงสเปค ตีกลับรายการนี้กลับคลังเท่านั้น</Text>}
                       {st.type === "repair" && (
-                        <TextInput style={s.input} placeholder="ชื่อร้านซ่อม" placeholderTextColor="#94a3b8" value={st.shop} onChangeText={(t) => patchLine(key, id, { shop: t })} editable={!locked} />
+                        <TextInput {...kb.inputProps} style={s.input} placeholder="ชื่อร้านซ่อม" placeholderTextColor="#94a3b8" value={st.shop} onChangeText={(t) => patchLine(key, id, { shop: t })} editable={!locked} />
                       )}
+                    </View>
+                  )}
+                  {sp > 0 && (
+                    <View style={s.specBox}>
+                      <Text style={s.specTitle}>ของไม่ตรงสเปค · กลับคลัง</Text>
+                      <TextInput
+                        {...kb.inputProps}
+                        style={s.input}
+                        placeholder="ไม่ตรงยังไง เช่น ยี่ห้อ / ขนาด / รุ่น / สี ไม่ตรง (ต้องใส่)"
+                        placeholderTextColor="#94a3b8"
+                        value={st.specNote}
+                        onChangeText={(t) => patchLine(key, id, { specNote: t })}
+                        editable={!locked}
+                        accessibilityLabel={"ไม่ตรงสเปคยังไง " + ln.name}
+                      />
+                      <Picker
+                        onOpen={openViewer}
+                        inset
+                        title="รูปของไม่ตรงสเปค (ต้องมี)"
+                        tone="#c4b5fd"
+                        list={st.spec}
+                        onAdd={() => pickImage((uris) => patchForm(key, (x) => ({ ...x, error: "", lines: { ...x.lines, [id]: { ...x.lines[id], spec: [...x.lines[id].spec, ...uris] } } })))}
+                        onRemove={(i) => patchLine(key, id, { spec: st.spec.filter((_, x) => x !== i) })}
+                      />
                     </View>
                   )}
                   {(miss || 0) > 0 && (
@@ -901,7 +1156,7 @@ export default function DriverConfirmItems() {
                       onRemove={(i) => patchLine(key, id, { miss: st.miss.filter((_, x) => x !== i) })}
                     />
                   )}
-                  <TextInput style={[s.input, { marginTop: 8 }]} placeholder="หมายเหตุ / สาเหตุ (ถ้ามี)" placeholderTextColor="#94a3b8" value={st.note} onChangeText={(t) => patchLine(key, id, { note: t })} editable={!locked} />
+                  <TextInput {...kb.inputProps} style={[s.input, { marginTop: 8 }]} placeholder="หมายเหตุ / สาเหตุ (ถ้ามี)" placeholderTextColor="#94a3b8" value={st.note} onChangeText={(t) => patchLine(key, id, { note: t })} editable={!locked} />
                 </View>
               )}
             </View>
@@ -915,7 +1170,16 @@ export default function DriverConfirmItems() {
         )}
         {/* รูปรวมของขาด: เอาออก (ผู้ใช้สั่ง 20 พ.ย. 69 ตามเว็บ) · ถ่ายรูปของขาดในรายการที่ขาดแทน · รูปรวมเดิมไม่ลบ (ส่ง kept กลับตอนบันทึก) */}
         <Text style={s.secTitle}>งานเพิ่มเติมที่ทำ (ถ้ามี)</Text>
-        <TextInput style={[s.input, s.workNote]} multiline placeholder="เช่น เก็บเงินมัดจำมาแล้ว, ติดตั้งบัวเพิ่ม 2 จุด" placeholderTextColor="#94a3b8" value={f.workNote} onChangeText={(t) => patchForm(key, (x) => ({ ...x, workNote: t }))} />
+        <TextInput
+          {...kb.inputProps}
+          onContentSizeChange={kb.ensureVisible} // พิมพ์หลายบรรทัดจนช่องสูงขึ้น → เลื่อนตามไม่ให้บรรทัดล่างจมใต้แป้น
+          style={[s.input, s.workNote]}
+          multiline
+          placeholder="เช่น เก็บเงินมัดจำมาแล้ว, ติดตั้งบัวเพิ่ม 2 จุด"
+          placeholderTextColor="#94a3b8"
+          value={f.workNote}
+          onChangeText={(t) => patchForm(key, (x) => ({ ...x, workNote: t }))}
+        />
         <Picker onOpen={openViewer} title="รูปงานเพิ่มเติม" tone="#bfdbfe" list={f.work} onAdd={() => pickImage((u) => patchForm(key, (x) => ({ ...x, work: [...x.work, ...u] })))} onRemove={(i) => patchForm(key, (x) => ({ ...x, work: x.work.filter((_, j) => j !== i) }))} />
 
         {!!f.error && (
@@ -967,65 +1231,108 @@ export default function DriverConfirmItems() {
               xsubs = extras.subs[String(pid)] || [];
             }
             const missPhotos: Photo[] = ln.missing_qty > 0 ? splitList(ln.missing_image).map((x) => ({ src: toUri(x), cap: "ของขาด · " + ln.name })) : [];
-            const chips = stKey !== "pending" && stKey !== "done";
+            const specPhotos: Photo[] = ln.spec_qty > 0 ? splitList(ln.spec_image).map((x) => ({ src: toUri(x), cap: "ไม่ตรงสเปค · " + ln.name })) : [];
+            const specNote = ln.spec_qty > 0 ? ln.spec_note.trim() : "";
+            // แถบแยกยอด 4 ช่องคงที่ (ส่งจริง | ตีกลับ | ไม่ตรงสเปค | ขาด) — เฉพาะรายการที่ส่งไม่ครบ/ส่งซ่อม/อื่น ๆ
+            const showSplit = stKey !== "pending" && stKey !== "done";
+            // รายละเอียดแบบ ป้าย : ค่า (ป้ายกว้างเท่ากันทุกแถว ค่าเรียงตรงกัน)
+            const details: { label: string; ink: string; text: string; meta?: string }[] = [];
+            if (stKey !== "pending") {
+              const repair = ln.returned_qty > 0 && ln.return_type === "repair";
+              if (ln.returned_qty > 0)
+                details.push({ label: "ตีกลับ", ink: SPLIT_INK.back, text: repair ? "ส่งซ่อมร้านนอก" : "กลับคลัง", meta: repair ? ln.repair_shop : "" });
+              if (ln.spec_qty > 0)
+                details.push({ label: "ไม่ตรงสเปค", ink: SPLIT_INK.spec, text: specNote || "-", meta: "กลับคลัง" + (ln.spec_acked ? " · รับทราบแล้ว" : "") });
+              if (ln.missing_qty > 0 && ln.missing_acked) details.push({ label: "ขาด", ink: SPLIT_INK.miss, text: "หน้าเช็คของส่งรับทราบแล้ว" });
+              if (!!ln.repair_shop && !repair) details.push({ label: "ร้านซ่อม", ink: "#64748b", text: ln.repair_shop });
+              if (ln.note) details.push({ label: "หมายเหตุ", ink: "#64748b", text: ln.note });
+            }
+            const hasPics = pack.length > 0 || missPhotos.length > 0 || specPhotos.length > 0;
             return (
-              <View key={row.id} style={[s.item, idx > 0 && s.itemSep]}>
+              <View key={row.id} style={[s.item, idx > 0 && s.itemSep, ln.is_sub && s.itemSub]}>
                 <View style={[s.itemBar, { backgroundColor: col.bar }]} />
+                {/* ซ้าย: ชื่อ → สถานะ + รุ่น (ป้ายสถานะอยู่ตำแหน่งเดียวกันทุกแถว) · ขวา: กล่องยอดในใบกว้างคงที่ ตัวเลขเรียงเป็นคอลัมน์ */}
                 <View style={s.itemRow}>
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={s.itemName}>
+                      {ln.is_sub && <Text style={s.subMark}>↳ </Text>}
                       {ln.name || "-"}
                     </Text>
-                    {!ln.is_sub && !!row.model_name && <Text style={s.model}>รุ่น {row.model_name}</Text>}
-                    {(pack.length > 0 || missPhotos.length > 0) && (
-                      <View style={s.picRow}>
-                        <PicButton onOpen={openViewer} label="รูปจัดของ" list={pack} />
-                        <PicButton onOpen={openViewer} label="รูปของขาด" list={missPhotos} />
+                    <View style={s.itemMeta}>
+                      <View style={[s.badge, { backgroundColor: col.bg }]}>
+                        <Text style={[s.badgeText, { color: col.ink }]}>{stName}</Text>
                       </View>
-                    )}
-                  </View>
-                  <View style={{ alignItems: "flex-end", gap: 4 }}>
-                    <Text style={s.itemQty}>
-                      {fmt(ln.max_qty)}
-                      <Text style={s.itemUnit}>{unitText(ln.unit)}</Text>
-                    </Text>
-                    <View style={[s.badge, { backgroundColor: col.bg }]}>
-                      <Text style={[s.badgeText, { color: col.ink }]}>{stName}</Text>
+                      {!ln.is_sub && !!row.model_name && (
+                        <Text style={s.model} numberOfLines={2}>
+                          รุ่น {row.model_name}
+                        </Text>
+                      )}
                     </View>
                   </View>
+                  <View style={s.qtyBox}>
+                    <Text style={s.qtyBoxLabel}>ในใบ</Text>
+                    <Text style={s.qtyBoxNum} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>
+                      {fmt(ln.max_qty)}
+                    </Text>
+                    {!!unitText(ln.unit) && (
+                      <Text style={s.qtyBoxUnit} numberOfLines={1}>
+                        {ln.unit}
+                      </Text>
+                    )}
+                  </View>
                 </View>
-                {stKey !== "pending" && (chips || !!ln.repair_shop || !!ln.note) && (
-                  <View style={{ marginTop: 6, gap: 4 }}>
-                    {chips && (
-                      <View style={s.chips}>
-                        <Text style={[s.chip, s.chipOk]}>ส่งจริง {fmt(ln.actual_qty)}</Text>
-                        {ln.returned_qty > 0 && <Text style={[s.chip, s.chipBack]}>ตีกลับ {fmt(ln.returned_qty)} · {ln.return_type === "repair" ? "ส่งซ่อม" : "กลับคลัง"}</Text>}
-                        {ln.missing_qty > 0 && <Text style={[s.chip, s.chipMiss]}>ขาด {fmt(ln.missing_qty)}{ln.missing_acked ? " · รับทราบแล้ว" : ""}</Text>}
-                      </View>
-                    )}
-                    {!!ln.repair_shop && (
-                      <Text style={s.note}>
-                        <Text style={s.muted}>ร้านซ่อม </Text>
-                        {ln.repair_shop}
-                      </Text>
-                    )}
-                    {!!ln.note && (
-                      <Text style={s.note}>
-                        <Text style={s.muted}>หมายเหตุ </Text>
-                        {ln.note}
-                      </Text>
-                    )}
+
+                {showSplit && (
+                  <View style={s.split}>
+                    {SPLIT_CELLS.map((c, i) => {
+                      const n = Number(ln[c.key]) || 0;
+                      return (
+                        <View key={c.key} style={[s.splitCell, i > 0 && s.splitSep, n > 0 && { backgroundColor: c.bg }]}>
+                          <Text style={[s.splitLabel, { color: n > 0 ? c.ink : "#94a3b8" }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+                            {c.label}
+                          </Text>
+                          <Text style={[s.splitNum, { color: n > 0 ? c.ink : "#cbd5e1" }]}>{n > 0 ? fmt(n) : "–"}</Text>
+                        </View>
+                      );
+                    })}
                   </View>
                 )}
-                {xsubs.map((sub) => (
-                  <View key={sub.id} style={s.xsub}>
-                    <Text style={s.xsubName}>└ {sub.name}</Text>
-                    <PicButton onOpen={openViewer} label="รูป" list={extraPhotos(sub.photos, "จัดของรอบ " + extras.round + " · " + sub.name)} />
-                    <Text style={s.xsubQty}>
-                      {fmt(sub.qty)} {sub.unit}
-                    </Text>
+
+                {details.length > 0 && (
+                  <View style={s.details}>
+                    {details.map((d) => (
+                      <View key={d.label} style={s.detailRow}>
+                        <Text style={[s.detailLabel, { color: d.ink }]}>{d.label}</Text>
+                        <Text style={s.detailText}>
+                          {d.text}
+                          {!!d.meta && <Text style={s.detailMeta}>{"  ·  " + d.meta}</Text>}
+                        </Text>
+                      </View>
+                    ))}
                   </View>
-                ))}
+                )}
+
+                {hasPics && (
+                  <View style={s.picRow}>
+                    <PicButton onOpen={openViewer} label="รูปจัดของ" list={pack} />
+                    <PicButton onOpen={openViewer} label="รูปของขาด" list={missPhotos} />
+                    <PicButton onOpen={openViewer} label="รูปไม่ตรงสเปค" list={specPhotos} />
+                  </View>
+                )}
+
+                {xsubs.length > 0 && (
+                  <View style={s.xsubList}>
+                    {xsubs.map((sub) => (
+                      <View key={sub.id} style={[s.xsub, { paddingTop: 0, paddingLeft: 0 }]}>
+                        <Text style={s.xsubName}>{sub.name}</Text>
+                        <PicButton onOpen={openViewer} label="รูป" list={extraPhotos(sub.photos, "จัดของรอบ " + extras.round + " · " + sub.name)} />
+                        <Text style={s.xsubQty}>
+                          {fmt(sub.qty)} {sub.unit}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                )}
               </View>
             );
           })}
@@ -1045,33 +1352,33 @@ export default function DriverConfirmItems() {
     const work = union((ln) => ln.work_image);
     const notes = Array.from(new Set(saved.map((ln) => String(ln.work_note || "").trim()).filter(Boolean)));
     if (!proof.length && !back.length && !miss.length && !work.length && !notes.length) return null;
-    const block = (label: string, list: string[]) =>
-      list.length ? (
-        <View style={s.evBlock} key={label}>
-          <Text style={s.evLabel}>
-            {label} <Text style={s.muted}>{list.length} รูป</Text>
-          </Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            <Thumbs onOpen={openViewer} list={list} />
-          </ScrollView>
-        </View>
-      ) : null;
+    // แต่ละหมวด: หัว (ชื่อหมวดสีตามประเภท | จำนวนรูป) + ตาราง 4 ช่อง — สีชุดเดียวกับแถบแยกยอดในรายการ
+    const groups = [
+      { label: "รูปส่งของ", ink: SPLIT_INK.ok, list: proof },
+      { label: "รูปของตีกลับ", ink: SPLIT_INK.back, list: back },
+      { label: "รูปของขาด (รวม)", ink: SPLIT_INK.miss, list: miss },
+    ].filter((g) => g.list.length > 0);
+    const head = (label: string, ink: string, count: number) => (
+      <View style={s.evHead}>
+        <Text style={[s.evLabel, { color: ink }]}>{label}</Text>
+        {count > 0 && <Text style={s.evCount}>{count} รูป</Text>}
+      </View>
+    );
     return (
       <View style={[s.card, { marginTop: 12 }]}>
         <Text style={s.secTitleCard}>หลักฐานการส่ง</Text>
-        <Text style={s.muted}>รูปรวมของหน้างานนี้ที่ถ่ายตอนบันทึกส่ง · กดรูปเพื่อดูรูปใหญ่</Text>
-        {block("รูปส่งของ", proof)}
-        {block("รูปของตีกลับ", back)}
-        {block("รูปของขาด (รวม)", miss)}
+        <Text style={s.evSub}>รูปรวมของหน้างานนี้ที่ถ่ายตอนบันทึกส่ง · กดรูปเพื่อดูรูปใหญ่</Text>
+        {groups.map((g) => (
+          <View key={g.label} style={s.evBlock}>
+            {head(g.label, g.ink, g.list.length)}
+            <PhotoGrid list={g.list} cap={g.label} onOpen={openViewer} />
+          </View>
+        ))}
         {(notes.length > 0 || work.length > 0) && (
           <View style={s.evBlock}>
-            <Text style={s.evLabel}>งานเพิ่มเติม</Text>
+            {head("งานเพิ่มเติม", "#475569", work.length)}
             {notes.length > 0 && <Text style={s.workText}>{notes.join("\n")}</Text>}
-            {work.length > 0 && (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                <Thumbs onOpen={openViewer} list={work} />
-              </ScrollView>
-            )}
+            {work.length > 0 && <PhotoGrid list={work} cap="งานเพิ่มเติม" onOpen={openViewer} />}
           </View>
         )}
       </View>
@@ -1117,45 +1424,56 @@ export default function DriverConfirmItems() {
     return (
       <View key={project.key} style={[s.site, pIndex > 0 && s.siteSep]}>
         <View style={s.card}>
-          <Text style={s.label}>หน้างาน / โครงการ</Text>
-          <Text style={s.siteName}>{first.project_name || "ไม่ระบุโครงการ"}</Text>
+          {/* หน่วยงานเด่นกว่าหน้างาน/โครงการ (เว็บ 28 พ.ย. 69 .dcp-site-name / .dcp-site-project) */}
+          <Text style={s.label}>หน่วยงาน</Text>
+          <Text style={s.siteName}>{first.customer_name || "ไม่ระบุลูกค้า"}</Text>
+          <View style={s.siteProject}>
+            <Text style={s.siteProjectKey}>หน้างาน / โครงการ</Text>
+            <Text style={s.siteProjectName}>{first.project_name || "ไม่ระบุโครงการ"}</Text>
+          </View>
+          {/* ป้าย | ค่า — ป้ายกว้างเท่ากัน ค่าเรียงตรงกันทุกแถว (ไม่ใช้ไอคอน) */}
           <View style={s.info}>
-            <View style={s.infoRow}>
-              <Text style={s.infoKey}>หน่วยงาน</Text>
-              <Text style={s.infoVal}>{first.customer_name || "ไม่ระบุลูกค้า"}</Text>
-            </View>
             <View style={s.infoRow}>
               <Text style={s.infoKey}>ผู้ติดต่อ</Text>
               <Text style={[s.infoVal, !contact || contact === "-" ? s.muted : null]}>{contact && contact !== "-" ? contact : "ไม่ระบุ"}</Text>
             </View>
             <View style={s.infoRow}>
-              <Text style={s.infoKey}>โทร / ติดต่อ</Text>
-              <View style={[s.infoVal, s.chipsWrap]}>
+              <Text style={s.infoKey}>โทร</Text>
+              <View style={[s.infoValBox, { gap: 6 }]}>
                 {phones.length ? (
                   phones.map((p) => (
-                    <TouchableOpacity key={p.phone} style={s.tel} onPress={() => Linking.openURL("tel:" + p.phone.replace(/[^0-9]/g, ""))} accessibilityRole="button" accessibilityLabel={"โทร " + p.phone}>
-                      <Text style={s.telText}>
-                        {p.phone} <Text style={s.telSmall}>กดโทร</Text>
-                      </Text>
+                    <TouchableOpacity
+                      key={p.phone}
+                      style={s.tel}
+                      onPress={() => Linking.openURL("tel:" + p.phone.replace(/[^0-9]/g, ""))}
+                      activeOpacity={0.7}
+                      accessibilityRole="button"
+                      accessibilityLabel={"โทร " + p.label + " " + p.phone}
+                    >
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={s.telText}>{p.phone}</Text>
+                        <Text style={s.telWho}>{p.label}</Text>
+                      </View>
+                      <Text style={s.telCall}>โทร</Text>
                     </TouchableOpacity>
                   ))
                 ) : (
-                  <Text style={s.muted}>ไม่ระบุ</Text>
+                  <Text style={[s.infoVal, s.muted]}>ไม่ระบุ</Text>
                 )}
               </View>
             </View>
             <View style={s.infoRow}>
               <Text style={s.infoKey}>ที่อยู่</Text>
-              <Text style={s.infoVal}>
-                {addr || <Text style={s.muted}>ไม่ระบุที่อยู่</Text>}
+              <View style={s.infoValBox}>
+                <Text style={[s.infoVal, !addr && s.muted]}>{addr || "ไม่ระบุที่อยู่"}</Text>
                 {mapLink ? (
-                  <Text style={s.mapLink} onPress={() => Linking.openURL(mapLink)}>
-                    {"  "}เปิดแผนที่
-                  </Text>
+                  <TouchableOpacity style={s.mapBtn} onPress={() => Linking.openURL(mapLink)} activeOpacity={0.7} accessibilityRole="link" accessibilityLabel="เปิดแผนที่หน้างาน">
+                    <Text style={s.mapBtnText}>เปิดแผนที่</Text>
+                  </TouchableOpacity>
                 ) : (
-                  <Text style={s.muted}>{"  "}ยังไม่มีลิงก์แผนที่ (แนบที่ตารางจัดส่ง)</Text>
+                  <Text style={s.mapNone}>ยังไม่มีลิงก์แผนที่ (แนบที่ตารางจัดส่ง)</Text>
                 )}
-              </Text>
+              </View>
             </View>
             {!!first.delivery_date && (
               <View style={s.infoRow}>
@@ -1213,12 +1531,14 @@ export default function DriverConfirmItems() {
   const v = viewer ? viewer.list[viewer.index] : null;
   return (
     <View style={{ flex: 1 }}>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+      {/* แป้นพิมพ์: useKeyboardAwareScroll เลื่อนช่องที่พิมพ์ขึ้นเหนือแป้นเอง — ห้ามห่อ KeyboardAvoidingView ซ้ำ (เผื่อที่ 2 รอบ)
+          เดิม KeyboardAvoidingView เฉพาะ iOS: Android (edge-to-edge) แป้นบังช่อง · iOS ไม่เลื่อนไปช่องที่พิมพ์ */}
+      <View style={{ flex: 1 }}>
         <View style={s.container}>
-          <ScrollView contentContainerStyle={{ paddingBottom: 60 }} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={["#2563eb"]} />}>
+          <ScrollView {...kb.scrollProps} contentContainerStyle={{ paddingBottom: 60 }} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={["#2563eb"]} />}>
             <LinearGradient colors={["#1e3a8a", "#2563eb", "#3b82f6"]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.head}>
               <View style={s.headTop}>
-                <TouchableOpacity onPress={() => router.push("/DriverTasks")} style={s.back} activeOpacity={0.8} accessibilityRole="button" accessibilityLabel="ย้อนกลับไปหน้าใบงาน">
+                <TouchableOpacity onPress={goBack} style={s.back} activeOpacity={0.8} accessibilityRole="button" accessibilityLabel="ย้อนกลับไปหน้าก่อนหน้า">
                   <ChevronLeft size={18} color="#ffffff" />
                   <Text style={s.backText}>ย้อนกลับ</Text>
                 </TouchableOpacity>
@@ -1236,6 +1556,27 @@ export default function DriverConfirmItems() {
                 <View style={s.meta}>
                   <Text style={s.metaKey}>รถ / คนส่ง</Text>
                   <Text style={s.metaVal}>{String(rows[0].sender_name || "").trim() || "ไม่ระบุ"}</Text>
+                  {!!job?.saved_by && (
+                    <>
+                      <Text style={[s.metaKey, { marginTop: 8 }]}>บันทึกส่ง</Text>
+                      <Text style={s.metaVal}>โดย {job.saved_by} · {formatThaiDate(job.saved_on || "")}</Text>
+                    </>
+                  )}
+                  {!!job?.edited_by && (
+                    <>
+                      <Text style={[s.metaKey, { marginTop: 8 }]}>แก้ไขล่าสุด</Text>
+                      <Text style={s.metaVal}>โดย {job.edited_by} · {formatThaiDate(job.edited_on || "")}</Text>
+                    </>
+                  )}
+                  {!!job?.closed && (
+                    <>
+                      <Text style={[s.metaKey, { marginTop: 8 }]}>ปิดจบบิล</Text>
+                      <Text style={s.metaVal}>
+                        โดย {job.closed_by || "-"} · {formatThaiDate(job.closed_on || "")}
+                        {(Number(job.missing_count) || 0) > 0 ? ` · ขาด ${job.missing_count} รายการ` : ""}
+                      </Text>
+                    </>
+                  )}
                 </View>
               )}
             </LinearGradient>
@@ -1263,43 +1604,64 @@ export default function DriverConfirmItems() {
 
               {projects.map(renderProject)}
 
-              {/* ปิดจ๊อบบิลนี้: งานในตารางงานขนส่งของใบนี้ = ส่งเสร็จแล้ว · บันทึกส่งครบ + รับคืนครบก่อน · ยกเลิก = กลับเป็นกำลังส่ง */}
-              {!!job && job.jobs > 0 && (() => {
-                const closed = job.open === 0;
-                const block = job.pending > 0 ? "บันทึกส่งครบทุกรายการก่อน จึงปิดจ๊อบได้" : job.must > 0 ? "กดรับคืนรายการห้ามส่งให้ครบก่อน จึงปิดจ๊อบได้" : "";
+              {/* ปิดจบบิล (29 พ.ย. 69): ยังไม่ปิด = ปุ่ม + รายการที่ยังไม่บันทึกส่ง (ปิดแล้วเป็นขาด) · ปิดแล้ว = คนปิด/เวลา + ยกเลิก · บันทึกครบเอง = บอกเฉย ๆ */}
+              {!!job && rows.length > 0 && (() => {
+                const left = Number(job.pending) || 0;
+                const must = Number(job.must) || 0;
+                const missing = Number(job.missing_count) || 0;
                 return (
                   <View style={s.jobCard}>
-                    <Text style={s.jobTitle}>ปิดจ๊อบ</Text>
-                    <Text style={s.muted}>
-                      {closed ? "งานในตารางงานขนส่งส่งเสร็จแล้ว" + (job.closed_at ? " " + job.closed_at.slice(8, 10) + "/" + job.closed_at.slice(5, 7) + "/" + job.closed_at.slice(0, 4) + " " + job.closed_at.slice(11, 16) : "") : block || "กดแล้วงานในตารางงานขนส่งของใบนี้ = ส่งเสร็จแล้ว"}
-                    </Text>
-                    <View style={{ flexDirection: "row", gap: 8, marginTop: 6 }}>
-                      <TouchableOpacity
-                        style={[s.jobBtn, (closed || !!block || jobBusy) && { opacity: 0.5 }]}
-                        disabled={closed || !!block || jobBusy}
-                        onPress={() => runJob(false)}
-                        accessibilityRole="button"
-                        accessibilityLabel="ปิดจ๊อบบิลนี้"
-                      >
-                        <Text style={s.jobBtnText}>{closed ? "ปิดจ๊อบแล้ว" : "ปิดจ๊อบบิลนี้"}</Text>
-                      </TouchableOpacity>
-                      {closed && (
-                        <TouchableOpacity style={[s.jobUndo, jobBusy && { opacity: 0.5 }]} disabled={jobBusy} onPress={() => runJob(true)} accessibilityRole="button" accessibilityLabel="ยกเลิกปิดจ๊อบ">
-                          <Text style={s.jobUndoText}>ยกเลิกปิดจ๊อบ</Text>
+                    <Text style={s.jobTitle}>ปิดจบบิล</Text>
+                    {job.closed ? (
+                      <>
+                        <Text style={s.jobBy}>
+                          <Text style={s.jobByStrong}>ปิดจบบิลแล้ว</Text> โดย {job.closed_by || "-"} · {formatThaiDate(job.closed_on || "")}
+                        </Text>
+                        {missing > 0 && <Text style={s.muted}>ขาดจากการปิดบิล {missing} รายการ · กลับไปค้างที่หน้าเช็คของส่ง</Text>}
+                        <TouchableOpacity style={[s.jobUndo, jobBusy && { opacity: 0.5 }]} disabled={jobBusy} onPress={runReopen} accessibilityRole="button">
+                          <Text style={s.jobUndoText}>ยกเลิกปิดจบบิล</Text>
                         </TouchableOpacity>
-                      )}
-                    </View>
+                      </>
+                    ) : job.auto_closed ? (
+                      <Text style={s.jobBy}>
+                        <Text style={s.jobByStrong}>บันทึกส่งครบแล้ว</Text>
+                        {job.saved_by ? " โดย " + job.saved_by : ""} · ปิดจบเอง{(Number(job.jobs) || 0) > 0 ? " (งานในตารางงานขนส่งเสร็จแล้ว)" : ""}
+                        {job.closed_at ? " · " + formatThaiDate(job.closed_at) : ""}
+                      </Text>
+                    ) : (
+                      <>
+                        <Text style={s.muted}>
+                          {must > 0
+                            ? `ยังมีรายการห้ามส่ง ${must} รายการ กดรับคืนให้ครบก่อน จึงปิดจบบิลได้`
+                            : left > 0
+                              ? `ยังไม่บันทึกส่ง ${left} รายการ · ปิดแล้วรายการเหล่านี้เป็น "ขาด" กลับไปค้างที่หน้าเช็คของส่ง`
+                              : "บันทึกส่งครบแล้ว กดเพื่อปิดจบบิล"}
+                        </Text>
+                        <TouchableOpacity
+                          style={[s.jobBtn, (must > 0 || jobBusy) && { opacity: 0.5 }]}
+                          disabled={must > 0 || jobBusy}
+                          onPress={runClose}
+                          accessibilityRole="button"
+                          accessibilityLabel="ปิดจบบิล"
+                        >
+                          <Text style={s.jobBtnText}>{jobBusy ? "กำลังบันทึก..." : "ปิดจบบิล"}</Text>
+                        </TouchableOpacity>
+                      </>
+                    )}
                   </View>
                 );
               })()}
             </View>
+            {/* ที่ว่างเท่าส่วนที่แป้นทับ — ช่องล่างสุดเลื่อนพ้นแป้นได้ */}
+            <View style={{ height: kb.inset }} />
           </ScrollView>
         </View>
-      </KeyboardAvoidingView>
+      </View>
 
-      {/* ยืนยันรับคืน: แก้จำนวนได้ (รับไม่ครบ ส่วนที่เหลือรอรอบถัดไป) */}
+      {/* ยืนยันรับคืน: แก้จำนวนได้ (รับไม่ครบ ส่วนที่เหลือรอรอบถัดไป)
+          แป้นขึ้น → การ์ดขยับขึ้นอยู่กลางพื้นที่เหนือแป้น ปุ่มยืนยันไม่โดนบัง (หน้าต่าง Modal หดเองแล้วระยะที่คิดได้ = 0 ไม่ขยับซ้ำ) */}
       <Modal visible={!!pickReturn} transparent animationType="fade" onRequestClose={() => setPickReturn(null)}>
-        <View style={s.modalDim}>
+        <KeyboardAvoidingView style={s.modalDim} behavior="padding">
           {pickReturn && (
             <View style={s.returnModal}>
               <Text style={s.returnModalTitle}>รับของคืนแล้ว</Text>
@@ -1341,7 +1703,7 @@ export default function DriverConfirmItems() {
               </View>
             </View>
           )}
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* ดูรูปใหญ่ เลื่อนรูปก่อนหน้า/ถัดไปได้ */}
@@ -1392,22 +1754,41 @@ const s = StyleSheet.create({
   meta: { marginTop: 12, padding: 10, borderRadius: 12, borderWidth: 1, borderColor: "rgba(255,255,255,0.18)", backgroundColor: "rgba(15,23,42,0.16)" },
   metaKey: { color: "#bfdbfe", fontSize: 12 },
   metaVal: { color: "#fff", fontSize: 15, fontWeight: "700", marginTop: 2 },
+  // ปิดจบบิล (29 พ.ย. 69)
+  jobCard: { marginTop: 16, marginBottom: 12, padding: 14, borderRadius: 16, borderWidth: 1, borderColor: "#e2e8f0", backgroundColor: "#fff", gap: 8 },
+  jobTitle: { fontSize: 15.5, fontWeight: "800", color: "#0f172a" },
+  jobBy: { fontSize: 14, color: "#0f172a" },
+  jobByStrong: { color: "#047857", fontWeight: "800" },
+  jobBtn: { alignSelf: "flex-start", paddingHorizontal: 18, paddingVertical: 11, borderRadius: 12, backgroundColor: "#16a34a" },
+  jobBtnText: { color: "#fff", fontWeight: "800" },
+  jobUndo: { alignSelf: "flex-start", paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12, borderWidth: 1, borderColor: "#cbd5e1", backgroundColor: "#fff" },
+  jobUndoText: { color: "#334155", fontWeight: "700" },
 
   body: { paddingHorizontal: 12, paddingTop: 14 },
   site: {},
   siteSep: { marginTop: 24, paddingTop: 18, borderTopWidth: 1, borderTopColor: "#cbd5e1", borderStyle: "dashed" },
   card: { backgroundColor: "#fff", borderRadius: 16, borderWidth: 1, borderColor: "#e2e8f0", padding: 14, shadowColor: "#0f172a", shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.08, shadowRadius: 14, elevation: 2 },
   label: { color: "#64748b", fontSize: 12.5 },
-  siteName: { fontSize: 18, fontWeight: "800", color: "#0f172a", marginTop: 2, marginBottom: 8 },
-  info: { borderTopWidth: 1, borderTopColor: "#eef2f6" },
-  infoRow: { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: "#eef2f6" },
-  infoKey: { color: "#64748b", fontSize: 12.5 },
-  infoVal: { color: "#0f172a", fontSize: 15, fontWeight: "500", marginTop: 1 },
-  chipsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 4 },
-  tel: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999, borderWidth: 1, borderColor: "#bfdbfe", backgroundColor: "#eff6ff" },
-  telText: { color: "#1e40af", fontWeight: "700", fontSize: 14.5 },
-  telSmall: { color: "#2563eb", fontWeight: "500", fontSize: 12 },
-  mapLink: { color: "#2563eb", fontWeight: "700", fontSize: 13.5, textDecorationLine: "underline" },
+  // หน่วยงาน = หัวใหญ่สีน้ำเงินเข้ม · หน้างาน/โครงการ = บรรทัดรอง (เว็บ .dcp-site-name / .dcp-site-project)
+  siteName: { fontSize: 20, fontWeight: "800", color: "#1e40af", marginTop: 2, lineHeight: 27 },
+  // หน้างาน/โครงการ: กล่องรองใต้ชื่อหน่วยงาน
+  siteProject: { marginTop: 8, paddingVertical: 8, paddingHorizontal: 10, borderRadius: 10, backgroundColor: "#f8fafc", borderLeftWidth: 3, borderLeftColor: "#93c5fd", gap: 1 },
+  siteProjectKey: { color: "#64748b", fontSize: 11.5, fontWeight: "600" },
+  siteProjectName: { color: "#1e293b", fontSize: 14.5, fontWeight: "600", lineHeight: 20 },
+  // แถวข้อมูล: ป้ายซ้ายกว้างคงที่ | ค่าขวา · เส้นคั่นบางระหว่างแถว
+  info: { marginTop: 12 },
+  infoRow: { flexDirection: "row", alignItems: "flex-start", gap: 10, paddingVertical: 10, borderTopWidth: 1, borderTopColor: "#eef2f6" },
+  infoKey: { width: 72, color: "#64748b", fontSize: 13, fontWeight: "600", lineHeight: 21 },
+  infoVal: { flex: 1, minWidth: 0, color: "#0f172a", fontSize: 15, fontWeight: "500", lineHeight: 21 },
+  infoValBox: { flex: 1, minWidth: 0 },
+  // ปุ่มโทร: 1 เบอร์ 1 แถว — เบอร์ + เป็นของใคร (ผู้ติดต่อ/เบอร์หน้างาน/เบอร์ลูกค้า) + ปุ่ม "โทร" ชิดขวา
+  tel: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 7, paddingLeft: 12, paddingRight: 8, borderRadius: 10, borderWidth: 1, borderColor: "#bfdbfe", backgroundColor: "#eff6ff" },
+  telText: { color: "#1e40af", fontWeight: "800", fontSize: 15.5 },
+  telWho: { color: "#64748b", fontSize: 11.5, marginTop: 1 },
+  telCall: { color: "#fff", backgroundColor: "#2563eb", fontWeight: "700", fontSize: 13, paddingHorizontal: 14, paddingVertical: 6, borderRadius: 999, overflow: "hidden" },
+  mapBtn: { alignSelf: "flex-start", marginTop: 8, paddingHorizontal: 14, paddingVertical: 7, borderRadius: 10, borderWidth: 1, borderColor: "#bfdbfe", backgroundColor: "#fff" },
+  mapBtnText: { color: "#1d4ed8", fontWeight: "700", fontSize: 13.5 },
+  mapNone: { color: "#94a3b8", fontSize: 12.5, marginTop: 4 },
   mainBtn: { marginTop: 14, paddingVertical: 14, borderRadius: 14, backgroundColor: "#2563eb", alignItems: "center", shadowColor: "#1d4ed8", shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.3, shadowRadius: 10, elevation: 3 },
   mainBtnText: { color: "#fff", fontSize: 16, fontWeight: "700" },
   mainBtnSub: { fontWeight: "400" },
@@ -1423,30 +1804,52 @@ const s = StyleSheet.create({
   item: { paddingVertical: 11, paddingRight: 12, paddingLeft: 16 },
   itemSep: { borderTopWidth: 1, borderTopColor: "#eef2f6" },
   itemBar: { position: "absolute", left: 0, top: 10, bottom: 10, width: 3, borderTopRightRadius: 3, borderBottomRightRadius: 3 },
-  itemRow: { flexDirection: "row", gap: 10, alignItems: "flex-start" },
-  itemName: { fontSize: 15, fontWeight: "700", color: "#0f172a", lineHeight: 21 },
-  model: { fontSize: 12.5, color: "#64748b", marginTop: 1 },
-  itemQty: { fontSize: 17, fontWeight: "800", color: "#0f172a" },
-  itemUnit: { fontSize: 13, color: "#64748b", fontWeight: "500" },
+  itemRow: { flexDirection: "row", gap: 12, alignItems: "flex-start" },
+  itemSub: { paddingLeft: 28, backgroundColor: "#fcfdfe" }, // รายการย่อย: เยื้องเข้าใต้รายการหลัก
+  itemName: { fontSize: 15.5, fontWeight: "700", color: "#0f172a", lineHeight: 22 },
+  subMark: { color: "#94a3b8", fontWeight: "600" },
+  itemMeta: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 6 },
+  model: { flexShrink: 1, fontSize: 12.5, color: "#64748b" },
+  // กล่องยอดในใบ: กว้างคงที่ทุกแถว (ป้าย ในใบ / ตัวเลข / หน่วย)
+  qtyBox: { width: 66, alignItems: "center", paddingVertical: 6, paddingHorizontal: 4, borderRadius: 10, borderWidth: 1, borderColor: "#e2e8f0", backgroundColor: "#f8fafc" },
+  qtyBoxLabel: { fontSize: 10.5, color: "#64748b", fontWeight: "600" },
+  qtyBoxNum: { fontSize: 19, fontWeight: "800", color: "#0f172a", lineHeight: 24 },
+  qtyBoxUnit: { fontSize: 11.5, color: "#64748b", fontWeight: "500" },
   badge: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: 999 },
   badgeText: { fontSize: 12, fontWeight: "700" },
-  picRow: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 },
-  picBtn: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999, borderWidth: 1, borderColor: "#cbd5e1", backgroundColor: "#fff" },
-  picBtnText: { fontSize: 12, color: "#334155", fontWeight: "500" },
-  picBtnNum: { color: "#2563eb", fontWeight: "800" },
-  chips: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  chip: { fontSize: 12, fontWeight: "700", paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999, borderWidth: 1, overflow: "hidden" },
-  chipOk: { borderColor: "#86efac", backgroundColor: "#f0fdf4", color: "#047857" },
-  chipBack: { borderColor: "#fdba74", backgroundColor: "#fff7ed", color: "#c2410c" },
-  chipMiss: { borderColor: "#fca5a5", backgroundColor: "#fef2f2", color: "#b91c1c" },
-  note: { fontSize: 13.5, color: "#0f172a" },
+  // แถบแยกยอด: 4 ช่องกว้างเท่ากันทุกแถว ยอด 0 = ขีดสีจาง
+  split: { flexDirection: "row", marginTop: 10, borderWidth: 1, borderColor: "#e2e8f0", borderRadius: 10, overflow: "hidden" },
+  splitCell: { flex: 1, minWidth: 0, alignItems: "center", paddingVertical: 6, paddingHorizontal: 2 },
+  splitSep: { borderLeftWidth: 1, borderLeftColor: "#e2e8f0" },
+  splitLabel: { fontSize: 11.5, fontWeight: "700" },
+  splitNum: { fontSize: 16, fontWeight: "800", marginTop: 1 },
+  // รายละเอียด: ป้ายกว้างเท่ากัน ค่าเรียงตรงกันทุกบรรทัด
+  details: { marginTop: 8, gap: 5 },
+  detailRow: { flexDirection: "row", alignItems: "flex-start" },
+  detailLabel: { width: 76, fontSize: 12.5, fontWeight: "700", lineHeight: 19 },
+  detailText: { flex: 1, minWidth: 0, fontSize: 13.5, color: "#0f172a", lineHeight: 19 },
+  detailMeta: { fontSize: 12.5, color: "#64748b" },
+  // ปุ่มดูรูป: สี่เหลี่ยมมุมมน สีฟ้า + เลขในวง (คนละแบบกับป้ายสถานะ จะได้รู้ว่ากดได้)
+  picRow: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 10 },
+  picBtn: { flexDirection: "row", alignItems: "center", gap: 6, height: 30, paddingLeft: 10, paddingRight: 5, borderRadius: 8, borderWidth: 1, borderColor: "#bfdbfe", backgroundColor: "#eff6ff" },
+  picBtnText: { fontSize: 12.5, color: "#1d4ed8", fontWeight: "700" },
+  picBtnNum: { minWidth: 20, height: 20, paddingHorizontal: 5, borderRadius: 10, backgroundColor: "#2563eb", alignItems: "center", justifyContent: "center" },
+  picBtnNumText: { fontSize: 11.5, color: "#fff", fontWeight: "800" },
+  xsubList: { marginTop: 10, paddingLeft: 10, borderLeftWidth: 2, borderLeftColor: "#e2e8f0", gap: 6 },
   xsub: { flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 6, paddingLeft: 14 },
   xsubName: { flex: 1, fontSize: 13.5, color: "#334155" },
   xsubQty: { fontSize: 13.5, fontWeight: "700", color: "#0f172a" },
 
   // หลักฐานการส่ง
   secTitleCard: { fontSize: 15.5, fontWeight: "800", color: "#0f172a" },
-  evBlock: { marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: "#eef2f6", gap: 6 },
+  evSub: { fontSize: 12.5, color: "#94a3b8", marginTop: 2 },
+  evBlock: { marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: "#eef2f6", gap: 8 },
+  evHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  evCount: { fontSize: 12, fontWeight: "700", color: "#64748b", backgroundColor: "#f1f5f9", paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, overflow: "hidden" },
+  grid: { flexDirection: "row", flexWrap: "wrap", gap: GRID_GAP },
+  gridImg: { borderRadius: 10, backgroundColor: "#e2e8f0", borderWidth: 1, borderColor: "#e2e8f0" },
+  gridMore: { ...StyleSheet.absoluteFill, borderRadius: 10, backgroundColor: "rgba(15,23,42,0.55)", alignItems: "center", justifyContent: "center" },
+  gridMoreText: { color: "#fff", fontSize: 18, fontWeight: "800" },
   evLabel: { fontSize: 13.5, fontWeight: "700", color: "#334155" },
   workText: { fontSize: 14, color: "#0f172a", backgroundColor: "#f8fafc", borderLeftWidth: 3, borderLeftColor: "#93c5fd", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
   thumbRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
@@ -1483,9 +1886,9 @@ const s = StyleSheet.create({
   needNum: { fontSize: 15, fontWeight: "800", color: "#1d4ed8" },
   needUnit: { fontSize: 11.5, color: "#64748b" },
   ackNote: { fontSize: 12.5, color: "#475569", backgroundColor: "#f8fafc", borderWidth: 1, borderColor: "#cbd5e1", borderRadius: 10, padding: 8, marginBottom: 8 },
-  qtys: { flexDirection: "row", gap: 8 },
-  qty: { flex: 1, minWidth: 0 },
-  qtyMiss: { width: 62 },
+  // 4 ช่อง 2 แถว (ส่งจริง | ตีกลับ · ไม่ตรงสเปค | ขาด)
+  qtys: { flexDirection: "row", flexWrap: "wrap", rowGap: 8, columnGap: 8 },
+  qty: { flexBasis: "45%", flexGrow: 1, minWidth: 0 },
   qtyLabel: { fontSize: 12, fontWeight: "700", marginBottom: 3, marginLeft: 2 },
   step: { flexDirection: "row", alignItems: "stretch", height: 36, borderWidth: 1, borderRadius: 9, backgroundColor: "#fff", overflow: "hidden" },
   stepBtn: { width: 30, alignItems: "center", justifyContent: "center", backgroundColor: "#f8fafc" },
@@ -1501,6 +1904,9 @@ const s = StyleSheet.create({
   fillText: { fontSize: 12, color: "#047857", fontWeight: "700" },
   backBox: { marginTop: 8, padding: 10, borderRadius: 12, borderWidth: 1, borderStyle: "dashed", borderColor: "#fdba74", gap: 8 },
   backTitle: { fontSize: 12.5, fontWeight: "700", color: "#c2410c" },
+  specBox: { marginTop: 8, padding: 10, borderRadius: 12, borderWidth: 1, borderStyle: "dashed", borderColor: "#c4b5fd", backgroundColor: "#faf5ff", gap: 8 },
+  specTitle: { fontSize: 12.5, fontWeight: "700", color: "#6d28d9" },
+  specHint: { fontSize: 12, color: "#6d28d9" },
   seg: { flexDirection: "row", gap: 6 },
   segBtn: { flex: 1, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: "#e2e8f0", backgroundColor: "#fff", alignItems: "center" },
   segOn: { borderColor: "#f97316", backgroundColor: "#fff7ed" },
@@ -1534,12 +1940,6 @@ const s = StyleSheet.create({
   retInput: { width: 84, minHeight: 40, borderWidth: 1, borderColor: "#cbd5e1", borderRadius: 10, paddingHorizontal: 8, fontSize: 15, fontWeight: "700", textAlign: "center", color: "#0f172a", backgroundColor: "#fff" },
   retNote: { fontSize: 12, color: "#b45309", fontWeight: "600" },
   returnCard: { marginTop: 20, marginBottom: 12, padding: 14, borderRadius: 16, borderWidth: 1, borderColor: "#fecaca", backgroundColor: "#fff", gap: 4 },
-  jobCard: { marginTop: 16, marginBottom: 12, padding: 14, borderRadius: 16, borderWidth: 1, borderColor: "#e2e8f0", backgroundColor: "#fff", gap: 4 },
-  jobTitle: { fontSize: 15.5, fontWeight: "800", color: "#0f172a" },
-  jobBtn: { paddingHorizontal: 16, paddingVertical: 11, borderRadius: 12, backgroundColor: "#16a34a" },
-  jobBtnText: { color: "#fff", fontWeight: "800" },
-  jobUndo: { paddingHorizontal: 14, paddingVertical: 11, borderRadius: 12, borderWidth: 1, borderColor: "#cbd5e1", backgroundColor: "#fff" },
-  jobUndoText: { color: "#334155", fontWeight: "700" },
   returnTitle: { fontSize: 15.5, fontWeight: "800", color: "#b91c1c", marginBottom: 4 },
   returnRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 10, borderTopWidth: 1, borderTopColor: "#fee2e2" },
   returnName: { fontSize: 15, fontWeight: "700", color: "#0f172a" },

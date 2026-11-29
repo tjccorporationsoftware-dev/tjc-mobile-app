@@ -34,6 +34,9 @@ The PHP backend uses a **single-file action-router** pattern — one file per mo
 | `api_correspondence.php` | correspondence register |
 | `api_manager_car.php` | manager car view |
 | `mobile_api/modules/push_API_mobile.php` | push-notification device registration (`register` / `unregister`) |
+| `mobile_api/modules/app_version_API_mobile.php` | `get_app_version` — per-platform `minBuild` / `url` / `forceUpdate`, edited in the file itself (no DB, no login) |
+
+**Version check** ([service/appVersion.ts](service/appVersion.ts) + [components/AppVersionCheck.tsx](components/AppVersionCheck.tsx), last child of `RootLayout`): compares `Application.nativeBuildVersion` (the EAS remote build counter, not `app.json` `buildNumber`) with `minBuild`. `forceUpdate` gives a popup that can't be closed. It is a full-screen `View`, not a `Modal`/`Alert`, on purpose — on iOS those disappear when the AppLock `Modal` above them closes. Skipped in `__DEV__`.
 
 **Push notifications** ([service/push.ts](service/push.ts), called from `InitialLayout` and `signOut` in [app/_layout.tsx](app/_layout.tsx)): the app registers its Expo push token with `user_id`; the PHP side sends via Expo Push API from `helpers/push_notify.php` (events: new job announced → everyone who can see `site_job_board.php`; job accepted → the announcer). Tapping a notification opens `data.url`. Needs a native build with `google-services.json` (Android/FCM) — in Expo Go or without Firebase, registration silently does nothing. Docs: `tjc-api-server/mobile_api/docs/README_push.md`.
 
@@ -83,6 +86,7 @@ Screens are large, self-contained files (1,000–4,000 lines) that repeat struct
 - A local `const COLORS = { light: {...}, dark: {...} }` block plus `useColorScheme()` from `react-native`. [constants/Colors.ts](constants/Colors.ts) and [components/Themed.tsx](components/Themed.tsx) are unused Expo template scaffolding — do not treat them as the theme system.
 - `StyleSheet.create` at the bottom of the file; icons from `@expo/vector-icons` (older screens) or `lucide-react-native` (newer ones).
 - Data loading via `axios` inline, `RefreshControl` for pull-to-refresh, `useFocusEffect` to refetch on return.
+- Keyboard: Android runs edge-to-edge (SDK 58), so the window does **not** shrink for the keyboard and `KeyboardAvoidingView behavior={ios ? "padding" : undefined}` leaves Android fields covered. For a scrolling form use [components/useKeyboardAwareScroll.ts](components/useKeyboardAwareScroll.ts) (`{...kb.scrollProps}` on the ScrollView, `{...kb.inputProps}` on every TextInput, `<View style={{ height: kb.inset }} />` at the end, no KAV around it); first used in `DriverConfirmItems.tsx`. Inside a `<Modal>`, `KeyboardAvoidingView behavior="padding"` on both platforms is fine.
 - Modals hand-rolled with `<Modal>`; several screens implement a local `showAlert(type, title, message, showCancel?, onConfirm?, duration?)` state helper instead of `Alert.alert`. (`sweetalert2` is in `package.json` but unused — it is a web library.)
 - Dates: MySQL strings (`YYYY-MM-DD HH:MM:SS`) on the wire, converted with per-file helpers; `react-native-calendars` and `DateTimePicker` are localised to Thai in-file.
 - Imports are relative (`../../constants/config`); the `@/*` tsconfig alias exists but is only used by the leftover template files. `typedRoutes` is enabled in [app.json](app.json).

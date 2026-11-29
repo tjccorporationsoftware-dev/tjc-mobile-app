@@ -8,7 +8,7 @@
  * ไม่ใช้ไอคอนประดับ (ตัวอักษร + สีบอกสถานะ)
  */
 import axios from 'axios';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, usePathname, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, RefreshControl, ScrollView, StatusBar, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -58,6 +58,8 @@ function mapTask(raw: any): DeliveryTask {
 
 export default function DriverTasksScreen() {
   const router = useRouter();
+  // หน้าที่หน้านี้อยู่จริง (เดี่ยว = DriverTasks · ฝังใน project_dashboard = project_dashboard) → ปุ่มย้อนกลับในใบส่งของกลับมาถูกหน้า
+  const fromScreen = usePathname().replace(/^\//, '') || 'DriverTasks';
   const { user } = useAuth();
   const me = user?.fullname || user?.username || '';
 
@@ -246,7 +248,7 @@ export default function DriverTasksScreen() {
         </Text>
         <TouchableOpacity
           style={[styles.btn, t.done && styles.btnDone]}
-          onPress={() => router.push({ pathname: '/DriverConfirmItems', params: { do_no: t.deliveryNo } })}
+          onPress={() => router.push({ pathname: '/DriverConfirmItems', params: { do_no: t.deliveryNo, from: fromScreen } })}
           accessibilityRole="button"
         >
           <Text style={[styles.btnText, t.done && { color: '#475569' }]}>{t.done ? 'ดูประวัติการจัดส่ง' : 'ตรวจสอบหน้างาน'}</Text>

@@ -2657,7 +2657,7 @@ export default function ProjectDashboardScreen({ onNavigate }: ProjectDashboardS
                       style={styles.pickerModalOption}
                       onPress={() => {
                         setDoPickerModal((s) => ({ ...s, visible: false }));
-                        router.push({ pathname: '/DriverConfirmItems', params: { do_no: no } } as never);
+                        router.push({ pathname: '/DriverConfirmItems', params: { do_no: no, from: 'project_dashboard' } } as never);
                       }}
                     >
                       <Text style={styles.pickerModalOptionText}>{no}</Text>

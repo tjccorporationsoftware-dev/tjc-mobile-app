@@ -5418,7 +5418,7 @@ export default function SiteItemCheckScreen() {
                     label="พิมพ์ใบส่ง"
                     onPress={() => Linking.openURL(API_BASE + '/print_delivery_note.php?doc_no=' + encodeURIComponent(card.do)).catch(() => showToast('เปิดหน้าเว็บไม่ได้'))}
                   />,
-                  <ActTile key="driver" icon="clipboard" label="หน้าคนขับ" onPress={() => router.push({ pathname: '/DriverConfirmItems', params: { do_no: card.do } } as never)} />
+                  <ActTile key="driver" icon="clipboard" label="หน้าคนขับ" onPress={() => router.push({ pathname: '/DriverConfirmItems', params: { do_no: card.do, from: 'site_item_check' } } as never)} />
                 );
               }
               // ใบคันที่ 2 ขึ้นไป: หน้าคนขับของแต่ละคัน
@@ -5426,7 +5426,7 @@ export default function SiteItemCheckScreen() {
                 .filter(([car, no]) => Number(car) >= 2 && !!no)
                 .forEach(([car, no]) =>
                   tiles.push(
-                    <ActTile key={'driver' + car} icon="clipboard" label={'หน้าคนขับ คันที่ ' + car} onPress={() => router.push({ pathname: '/DriverConfirmItems', params: { do_no: no } } as never)} />
+                    <ActTile key={'driver' + car} icon="clipboard" label={'หน้าคนขับ คันที่ ' + car} onPress={() => router.push({ pathname: '/DriverConfirmItems', params: { do_no: no, from: 'site_item_check' } } as never)} />
                   )
                 );
               const tileRows: ReactNode[][] = [];
