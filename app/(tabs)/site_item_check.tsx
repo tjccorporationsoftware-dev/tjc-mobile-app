@@ -162,7 +162,8 @@ interface PoLine { no: string; src?: string; cond: string; cond_po?: string; qty
 interface StockInfo { src: number; auto: number; blocked: string; no_cost: boolean }
 interface LoadVal { r: string[]; d: number }
 interface LiveEntry { r: string[]; d: number; b: LoadVal; by: string }
-interface SubSaved { name: string; qty: string; unit: string; r: string[]; p: string[]; done: number; pd: number; stock: number; note: string }
+// ns = ไม่รวมส่ง (30 พ.ย. 69 · ท้ายสุด ลำดับเดียวกับ sic_sub_saved ในเว็บ) · เซิร์ฟเวอร์เก่าไม่ส่ง = 0
+interface SubSaved { name: string; qty: string; unit: string; r: string[]; p: string[]; done: number; pd: number; stock: number; note: string; ns: number }
 type Head = Record<(typeof HEAD_KEYS)[number], string>;
 /**
  * รถไม่ว่างช่วงวันเวลาส่ง/วันที่ขึ้นของของรอบ (API car_availability · includes/fm_car_booking.php · ผู้ใช้สั่ง 21 พ.ย. 69)
@@ -322,6 +323,7 @@ interface Row extends TrBase {
   p80Saved: boolean;
   noteSaved: string;
   subs: Sub[];
+  no: string; // ลำดับใน ปร. (30 พ.ย. 69 เหมือนเว็บ paintNumbers) · รายการย่อย = no.ลำดับใต้รายการหลัก
 }
 interface Sub extends TrBase {
   isSub: true;
@@ -334,7 +336,13 @@ interface Sub extends TrBase {
   saved: SubSaved | null;
   doneText: string;
   marks: any;
+  po: PoLine[]; // บิลที่ซื้อรายการย่อยนี้ (เซิร์ฟเวอร์ sic_po_split · 30 พ.ย. 69) · ไม่ขึ้นที่รายการหลักแล้ว
+  // ทุน/หน่วย สำหรับเบิกสต๊อกอัตโนมัติ (30 พ.ย. 69 · สิทธิ์ btn_sic_sub_cost) · null = ไม่มีสิทธิ์/ไม่ใช่ของส่ง/เซิร์ฟเวอร์เก่า
+  cost: SubCost | null;
+  // ไม่รวมส่ง (ผู้ใช้สั่ง 30 พ.ย. 69 เหมือนเว็บ): จัด/ขึ้นได้ตามปกติ (เบิกสต๊อกตามยอดขึ้น) · ไม่ออกในใบส่งของ · ไม่ต้องยืนยันรถ/เลือกรถ · กดบันทึกเพื่อยืนยัน
+  noShip: boolean;
 }
+interface SubCost { own: number | null; cost: number; src: string; src_text: string }
 type Tr = Row | Sub;
 interface Group { sec: string; order: number; name: string; search: string; rows: Row[] }
 interface ChangeLine { name: string; where: string; text: string }
@@ -632,7 +640,7 @@ const doneTagOf = (tr: Tr) => {
 const trName = (tr: Tr) => (tr.isSub ? tr.name.trim() || 'รายการย่อย' : tr.name);
 // ค่าที่ส่งไปบันทึก (ทั้งค่าใหม่และ base) รูปแบบเดียวกับ sic_parse_sub() ใน PHP
 const subPayload = (v: SubSaved) => ({
-  name: v.name, qty: v.qty || '', unit: v.unit, done: v.done, pd: v.pd, stock: v.stock, note: v.note,
+  name: v.name, qty: v.qty || '', unit: v.unit, done: v.done, pd: v.pd, stock: v.stock, note: v.note, ns: v.ns ? 1 : 0,
   // ทุกรอบที่มี: r1.. (ขึ้น) pk1.. (จัด)
   ...Object.fromEntries(ROUNDS.flatMap((round, i) => [['r' + round, v.r[i] || ''], ['pk' + round, v.p[i] || '']])),
 });
@@ -812,7 +820,8 @@ class Board {
           multiUnit: !!l.multi_unit,
           hint: str(l.hint),
           otherDo: num(l.other_do),
-          po: Array.isArray(l.po) ? l.po : [],
+          // po_main = บิลหลังแยกบิลรายการย่อยออก (30 พ.ย. 69) · เซิร์ฟเวอร์ตัวเก่าไม่มี = po แบบเดิม
+          po: Array.isArray(l.po_main) ? l.po_main : Array.isArray(l.po) ? l.po : [],
           savedLoad,
           savedPack: savedPackV,
           load: savedLoad.slice(),
@@ -835,6 +844,7 @@ class Board {
           autoFailed: false,
           v: 0,
           subs: [],
+          no: '',
         };
         (l.subs || []).forEach((sid: any) => {
           const s = subsData[String(sid)];
@@ -846,6 +856,13 @@ class Board {
       });
       this.groups.push(group);
     });
+    // ลำดับ (ผู้ใช้สั่ง 30 พ.ย. 69 "รายการจะเป็น 1.1" · เหมือนเว็บ paintNumbers): ลำดับใน ปร. ใน ปร. → นอก ปร. → ไม่นับเป็นของ
+    let no = 0;
+    ['goods', 'extra', 'skip'].forEach((sec) => this.groups
+      .filter((g) => g.sec === sec)
+      .slice()
+      .sort((a, c) => a.order - c.order)
+      .forEach((g) => g.rows.forEach((row) => { row.no = String(++no); })));
     // ช่องขึ้นที่มีคนกรอกค้างไว้ แสดงตั้งแต่เปิดหน้า
     this.allTrs().forEach((tr) => {
       if (!this.liveKey(tr)) return;
@@ -879,10 +896,15 @@ class Board {
       pendingDone: saved.done,
       pendingPack: saved.pd,
       note: saved.note,
+      noShip: saved.ns === 1,
       deleted: false,
       saved,
       doneText: str(s.done_text),
       marks: s.marks || {},
+      po: Array.isArray(s.po) ? s.po : [],
+      cost: s.cost && typeof s.cost === 'object'
+        ? { own: s.cost.own === null || s.cost.own === undefined ? null : num(s.cost.own), cost: num(s.cost.cost), src: str(s.cost.src), src_text: str(s.cost.src_text) }
+        : null,
       photos: this.photoMapOf(s.photos),
       photoEdit: {},
       shared: null,
@@ -907,6 +929,7 @@ class Board {
       pd: num(raw?.pd),
       stock: num(raw?.stock),
       note: str(raw?.note),
+      ns: num(raw?.ns) === 1 ? 1 : 0,
     };
   }
 
@@ -1028,6 +1051,7 @@ class Board {
       pd: sub.pendingPack,
       stock: (sub.saved || { stock: 0 }).stock, // ช่องมีของเอาออกแล้ว คงค่าเดิมในฐาน
       note: sub.note.trim(),
+      ns: sub.noShip ? 1 : 0,
     };
   }
   isNewSub(sub: Sub) {
@@ -1250,7 +1274,7 @@ class Board {
     return tr.ids.map((id) => ['i', String(id)] as ['i' | 's', string]);
   }
   trShips(tr: Tr) {
-    return tr.isSub ? tr.parent.ships && !tr.deleted : tr.ships;
+    return tr.isSub ? tr.parent.ships && !tr.deleted && !tr.noShip : tr.ships; // ไม่รวมส่ง = ไม่อยู่ในใบส่ง ไม่ต้องยืนยัน/เลือกรถ
   }
   /** คันที่ของแถวนี้อยู่ (1 = คันแรก) · ได้หลายคัน = แบ่งหลายคัน */
   carHolders(tr: Tr, round: number, split = this.rounds[round].split) {
@@ -1560,6 +1584,18 @@ class Board {
     this.touch(sub);
     this.emit();
   }
+  /** ติ๊กไม่รวมส่ง (เหมือนเว็บ): จัด/ขึ้นยังกรอกได้ · รอบที่ล็อก/จบแล้วมียอดขึ้น = ใบส่งรอบนั้นแก้ไม่ได้ ติ๊ก/เอาออกไม่ได้ */
+  setSubNoShip(sub: Sub, on: boolean) {
+    const stuck = ROUNDS.find((round, i) => this.roundFrozen(round) && num(normQty(sub.load[i])) > 0);
+    if (stuck) {
+      this.hooks.toast('รอบ ' + stuck + ' มียอดขึ้นในใบส่งที่แก้ไม่ได้แล้ว · เปลี่ยนไม่รวมส่งไม่ได้', true);
+      return;
+    }
+    sub.noShip = on;
+    this.touch(sub);
+    this.ctx++;
+    this.emit();
+  }
   commitSubQty(sub: Sub) {
     const norm = normQty(sub.qty);
     if (norm !== null) sub.qty = norm;
@@ -1626,6 +1662,7 @@ class Board {
     sub.pendingDone = s.done;
     sub.pendingPack = s.pd;
     sub.note = s.note;
+    sub.noShip = s.ns === 1;
     this.touch(sub);
   }
 
@@ -2332,6 +2369,7 @@ class Board {
         if (s.done) parts.push('ยกเลิกขึ้นครบรอบ ' + s.done);
         if (v.done) parts.push('ติ๊กขึ้นครบรอบ ' + v.done);
       }
+      if (v.ns !== s.ns) parts.push(v.ns ? 'ติ๊กไม่รวมส่ง (ไม่ออกในใบส่งของ)' : 'ยกเลิกไม่รวมส่ง');
       if (v.note !== s.note) parts.push(v.note ? 'หมายเหตุ: ' + v.note : 'ลบหมายเหตุ');
       lines.push({ name: s.name, where, text: parts.join(' · ') });
     });
@@ -2742,7 +2780,8 @@ class Board {
     row.avail = num(line.avail);
     row.site = num(line.site);
     // บิลในช่องหมายเหตุ (คลังกดรับ: ส่งคลังรอรับ → คลังรับแล้ว / เปิดบิลใหม่) เปลี่ยนตามทันที ไม่นับเป็นการบันทึกของคนในหน้า
-    if (Array.isArray(line.po) && !sameJson(row.po, line.po)) row.po = line.po;
+    const linePo = Array.isArray(line.po_main) ? line.po_main : line.po; // po_main = แยกบิลรายการย่อยแล้ว (30 พ.ย. 69)
+    if (Array.isArray(linePo) && !sameJson(row.po, linePo)) row.po = linePo;
     if (this.syncPhotos(row, line.photos)) changed = true;
     this.touch(row);
     return changed;
@@ -2751,12 +2790,14 @@ class Board {
     const before = sub.saved as SubSaved;
     const after = this.subSavedOf(data.saved);
     const photosChanged = this.syncPhotos(sub, data.photos);
+    if (Array.isArray(data.po) && !sameJson(sub.po, data.po)) sub.po = data.po; // บิลของรายการย่อย (30 พ.ย. 69)
     if (sameJson(before, after)) return photosChanged;
     const mine = this.subValues(sub);
     if (after.name !== before.name && mine.name === before.name) sub.name = after.name;
     if (after.qty !== before.qty && mine.qty === before.qty) sub.qty = after.qty;
     if (after.unit !== before.unit && mine.unit === before.unit) sub.unit = after.unit;
     if (after.note !== before.note && mine.note === before.note) sub.note = after.note;
+    if (after.ns !== before.ns && mine.ns === before.ns) sub.noShip = after.ns === 1; // ไม่รวมส่ง: อีกคนเปลี่ยน เรายังไม่แตะ = ตามเขา
     sub.saved = after;
     ROUNDS.forEach((round, i) => {
       if (after.p[i] === before.p[i]) return;
@@ -3020,8 +3061,10 @@ class Board {
     return last === ROUNDS[ROUNDS.length - 1] ? 0 : last + 1;
   }
   // บิลที่ขึ้นในหมายเหตุของใบเช็ครอบนี้ (ของรอบก่อนจัดงานไปแล้วและยอดที่ส่งครบแล้วไม่ต้องแสดง)
-  sheetBills(row: Row, round: number) {
-    const unit = row.unit && row.unit !== '-' ? ' ' + row.unit : '';
+  sheetBills(row: Tr, round: number) {
+    const sub = (row as Sub).isSub === true; // รายการย่อยมีบิลของตัวเอง (30 พ.ย. 69)
+    const unitRaw = sub ? (row as Sub).unit.trim() : (row as Row).unit;
+    const unit = unitRaw && unitRaw !== '-' ? ' ' + unitRaw : '';
     const roundText = (n: number) => (n ? 'รอบ ' + n : 'หลังรอบสุดท้าย');
     const lots: { po: PoLine; index: number; at: string; qty: number }[] = [];
     row.po.filter((po) => !po.auto).forEach((po, index) => {
@@ -3029,7 +3072,7 @@ class Board {
       times.forEach(([at, qty]) => lots.push({ po, index, at: str(at), qty: num(qty) }));
     });
     lots.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
-    const autoStock = row.stock ? row.stock.auto : 0;
+    const autoStock = !sub && (row as Row).stock ? (row as Row).stock!.auto : 0;
     let covered = Math.max(round2(sentQty(row) - autoStock), 0);
     const groups = new Map<string, { po: PoLine; billRoundNo: number; got: number; left: number }>();
     lots.forEach((lot) => {
@@ -3277,6 +3320,7 @@ interface CardActions {
   subField: (sub: Sub, field: 'name' | 'qty' | 'unit', text: string) => void;
   subQtyDone: (sub: Sub) => void;
   subDelete: (sub: Sub) => void;
+  subNoShip: (sub: Sub, on: boolean) => void;
   conflict: (tr: Tr, c: Conflict, take: boolean) => void;
   /** เลื่อนช่องที่เพิ่งโฟกัสให้พ้นคีย์บอร์ด (ช่องของรายการย่อยที่ไม่ได้เรียก focus) */
   reveal: () => void;
@@ -3627,7 +3671,10 @@ const RowCard = memo(function RowCard({ b, row, shown, cols, noteOnly, act, ctxT
             accessibilityLabel="ชื่อรายการ"
           />
         ) : (
-          <Text style={s.itemName}>{row.name || '(ไม่มีชื่อรายการ)'}</Text>
+          <Text style={s.itemName}>
+            {!!row.no && <Text style={s.itemNo}>{row.no + '  '}</Text>}
+            {row.name || '(ไม่มีชื่อรายการ)'}
+          </Text>
         )}
         {row.renaming ? (
           <TouchableOpacity style={s.iconBtn} onPress={() => act.nameDone(row, true)} hitSlop={6} accessibilityLabel="ยกเลิกแก้ชื่อ">
@@ -3817,6 +3864,7 @@ const SubCard = memo(function SubCard({ b, sub, shown, cols, act, thumbs, beside
       <View style={s.subConnector} />
       <View style={[s.subCard, sub.deleted && s.subDeleted, b.subChanged(sub) && s.cardDirty, beside && s.cardCtx]}>
         <View style={s.subHead}>
+          {!!sub.parent.no && <Text style={s.subNo}>{sub.parent.no + '.' + (sub.parent.subs.indexOf(sub) + 1)}</Text>}
           <TextInput
             style={[s.subName, changed('name') && s.inputChanged, v.name === '' && s.inputInvalid]}
             value={sub.name}
@@ -3843,6 +3891,18 @@ const SubCard = memo(function SubCard({ b, sub, shown, cols, act, thumbs, beside
           {!!doneTagOf(sub) && <Chip text={doneTagOf(sub)} color={C.ok} bg={C.okBg} icon="checkmark-circle" bold />}
           {b.isNewSub(sub) && <Chip text="ยังไม่บันทึก" color={C.warn} bg={C.warnBg} icon="create" bold />}
           {sub.deleted && <Chip text="จะลบตอนบันทึก" color={C.bad} bg={C.badBg} icon="trash" bold />}
+          <TouchableOpacity
+            style={[s.noShipBtn, sub.noShip && s.noShipOn, changed('ns') && s.p80Changed]}
+            disabled={disabled}
+            onPress={() => act.subNoShip(sub, !sub.noShip)}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: sub.noShip }}
+            aria-checked={sub.noShip}
+            accessibilityLabel={'ไม่รวมส่ง ' + (sub.name || 'รายการย่อย')}
+          >
+            <Ionicons name={sub.noShip ? 'checkbox' : 'square-outline'} size={15} color={sub.noShip ? C.primary : C.muted} />
+            <Text style={[s.noShipText, sub.noShip && { color: C.primary }]}>ไม่รวมส่ง</Text>
+          </TouchableOpacity>
         </View>
         <View style={s.subQtyRow}>
           <TextInput
@@ -3873,6 +3933,7 @@ const SubCard = memo(function SubCard({ b, sub, shown, cols, act, thumbs, beside
             <Text style={[s.leftValue, { color: leftColor }]}>{left.text}</Text>
           </View>
         </View>
+        {sub.noShip && <Text style={s.noShipNote}>ไม่รวมส่ง · ไม่ออกในใบส่งของ ไม่ต้องยืนยันรถ · จัด/ขึ้นเพื่อเบิกสต๊อก</Text>}
         {cells.map((cell) => (
           cell.round !== shown ? (
             <RoundLine key={cell.round} b={b} tr={sub} cell={cell} act={act} thumbs={thumbs} />
@@ -3880,6 +3941,19 @@ const SubCard = memo(function SubCard({ b, sub, shown, cols, act, thumbs, beside
             <RoundBox key={cell.round} b={b} tr={sub} cell={cell} act={act} disabledAll={disabled} thumbs={thumbs} />
           )
         ))}
+        {sub.po.length > 0 && (
+          <View style={s.subPo}>
+            {sub.po.map((po, i) => (
+              <View key={i} style={s.poLine}>
+                <Text style={s.poNo}>{po.no}</Text>
+                {!!po.src && <Text style={s.poSrc}>{po.src}</Text>}
+                <Text style={[s.poCond, po.tone === 'site' ? { color: C.ok } : po.tone === 'wait' ? { color: C.warn } : po.tone === 'wh' ? { color: C.info } : { color: C.muted }]}>{po.cond}</Text>
+                <Text style={s.poQty}>{po.qty_text}</Text>
+              </View>
+            ))}
+          </View>
+        )}
+        {!!sub.cost && sub.id > 0 && !sub.deleted && <SubCostField b={b} sub={sub} onFocus={act.reveal} />}
         <TextInput
           style={[s.noteInput, changed('note') && s.inputChanged]}
           value={sub.note}
@@ -3895,6 +3969,65 @@ const SubCard = memo(function SubCard({ b, sub, shown, cols, act, thumbs, beside
     </View>
   );
 });
+
+/**
+ * ช่องทุน/หน่วย ของการ์ดรายการย่อย (30 พ.ย. 69 · เหมือนเว็บ saveSubCost · API set_sub_cost)
+ * บันทึกทันทีเมื่อออกจากช่อง (ไม่รอปุ่มบันทึก) · ว่าง = ให้ระบบหาเอง · ตัวอย่างในช่อง = ทุนที่ระบบหาได้
+ */
+function SubCostField({ b, sub, onFocus }: { b: Board; sub: Sub; onFocus: () => void }) {
+  const info = sub.cost as SubCost;
+  const savedText = () => (info.own !== null ? String(info.own) : '');
+  const [value, setValueState] = useState(savedText());
+  const latest = useRef(value); // ค่าที่พิมพ์ล่าสุด (ออกจากช่องทันทีหลังพิมพ์ state ยังไม่ทันอัปเดต)
+  const setValue = (text: string) => {
+    latest.current = text;
+    setValueState(text);
+  };
+  const [hint, setHint] = useState({ cost: info.cost, src: info.src, text: info.src_text });
+  const busy = useRef(false);
+  const save = async () => {
+    const v = latest.current.trim().replace(/,/g, '');
+    if (v === savedText() || busy.current) return;
+    if (v !== '' && !(Number(v) >= 0)) {
+      b.hooks.toast('ทุนต่อหน่วยต้องเป็นตัวเลข', true);
+      setValue(savedText());
+      return;
+    }
+    busy.current = true;
+    try {
+      const data = await b.hooks.api('set_sub_cost', { sub_id: sub.id, cost: v });
+      info.own = data.own === null || data.own === undefined ? null : num(data.own);
+      info.cost = num(data.cost);
+      info.src = str(data.src);
+      info.src_text = str(data.src_text);
+      setValue(savedText());
+      setHint({ cost: info.cost, src: info.src, text: info.src_text });
+      b.hooks.toast('บันทึกทุนแล้ว' + (num(data.lines) ? ' · ปรับราคาเบิกสต๊อก ' + num(data.lines) + ' บรรทัด' : ''));
+    } catch (err: any) {
+      setValue(savedText());
+      b.hooks.toast(err?.message || 'บันทึกทุนไม่สำเร็จ', true);
+    } finally {
+      busy.current = false;
+    }
+  };
+  return (
+    <View style={s.subCost}>
+      <Text style={s.subCostLabel}>ทุน/หน่วย</Text>
+      <TextInput
+        style={s.subCostInput}
+        value={value}
+        onChangeText={setValue}
+        onBlur={save}
+        onFocus={onFocus}
+        keyboardType="decimal-pad"
+        placeholder={hint.src === 'none' ? 'ใส่ทุน' : fmt(hint.cost)}
+        placeholderTextColor={C.muted}
+        accessibilityLabel={'ทุนต่อหน่วย ' + sub.name}
+      />
+      <Text style={s.subCostSrc}>{hint.src === 'own' ? 'ใส่เอง' : hint.text}</Text>
+    </View>
+  );
+}
 
 function SheetModal({ visible, onClose, children, title, sub, insetsTop, insetsBottom, footer }: {
   visible: boolean; onClose: () => void; children: ReactNode; title: string; sub?: string; insetsTop: number; insetsBottom: number; footer?: ReactNode;
@@ -4429,6 +4562,7 @@ export default function SiteItemCheckScreen() {
       subField: (sub, field, text) => with_((bd) => bd.setSubField(sub, field, text)),
       subQtyDone: (sub) => with_((bd) => bd.commitSubQty(sub)),
       subDelete: (sub) => with_((bd) => bd.toggleDeleteSub(sub)),
+      subNoShip: (sub, on) => with_((bd) => bd.setSubNoShip(sub, on)),
       conflict: (tr, c, take) =>
         with_((bd) => {
           if (take) c.useTheirs();
@@ -6957,7 +7091,7 @@ function sheetHtml(b: Board, round: number) {
       const name = line.isSub ? (tr as Sub).name.trim() : (tr as Row).name;
       const detail = line.isSub ? (line.parentName ? 'ย่อยของ ' + line.parentName : '') : (tr as Row).partsText;
       const unit = line.isSub ? (tr as Sub).unit.trim() : (tr as Row).unit;
-      const bills = line.isSub ? [] : b.sheetBills(tr as Row, round);
+      const bills = b.sheetBills(tr, round); // รายการย่อยมีบิลของตัวเอง (30 พ.ย. 69)
       const back = line.isSub ? [] : realBacks((tr as Row).back);
       const sup = line.isSub ? 0 : (tr as Row).sup;
       const u = unit && unit !== '-' ? ' ' + unit : '';
@@ -7209,6 +7343,8 @@ const s = StyleSheet.create({
   doneStrip: { position: 'absolute', left: 0, top: 16, bottom: 16, width: 4, borderTopRightRadius: 3, borderBottomRightRadius: 3 },
   nameRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   itemName: { flex: 1, fontSize: 15.5, fontWeight: '800', color: C.text, lineHeight: 22 },
+  itemNo: { color: C.muted, fontWeight: '800', ...TABULAR }, // ลำดับ (30 พ.ย. 69)
+  subNo: { minWidth: 30, fontSize: 12.5, fontWeight: '800', color: C.muted, ...TABULAR },
   iconBtn: { width: 32, height: 32, borderRadius: 11, backgroundColor: C.track, alignItems: 'center', justifyContent: 'center' },
   nameInput: { flex: 1, minWidth: 0, borderWidth: 1.5, borderColor: C.primaryLine, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 8, fontSize: 14.5, color: C.text, backgroundColor: '#fff' },
   tags: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
@@ -7230,6 +7366,10 @@ const s = StyleSheet.create({
   p80On: { borderColor: C.primaryLine, backgroundColor: C.primarySoft },
   p80Changed: { borderColor: '#F5B94A', borderStyle: 'dashed' },
   p80Text: { fontSize: 12, fontWeight: '800', color: C.muted },
+  noShipBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 12, borderWidth: 1, borderColor: C.line, paddingHorizontal: 8, paddingVertical: 3, backgroundColor: '#fff' },
+  noShipOn: { borderColor: C.primary, backgroundColor: C.infoBg },
+  noShipText: { fontSize: 12, fontWeight: '700', color: C.muted },
+  noShipNote: { fontSize: 12, color: C.muted, marginTop: 6, marginBottom: 2 },
   leftBox: { minWidth: 82, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: C.warnBg, paddingHorizontal: 10, paddingVertical: 8 },
   leftOver: { backgroundColor: C.badBg },
   leftZero: { backgroundColor: C.okBg },
@@ -7281,6 +7421,7 @@ const s = StyleSheet.create({
   poBox: { gap: 6, backgroundColor: C.surface2, borderRadius: 14, padding: 10 },
   backLine: { fontSize: 12, color: C.bad },
   poLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  subPo: { gap: 4, marginTop: 6 }, // บิลของรายการย่อย (30 พ.ย. 69)
   poNo: { fontSize: 12, fontWeight: '900', color: C.text, ...TABULAR },
   poSrc: { flexShrink: 1, fontSize: 11.5, fontWeight: '600', color: C.text },
   carryTag: { fontSize: 11.5, fontWeight: '700', color: C.warn },
@@ -7315,6 +7456,10 @@ const s = StyleSheet.create({
   subCard: { backgroundColor: '#fff', borderRadius: 18, borderWidth: 1, borderColor: '#EDF0F7', padding: 12, gap: 9, boxShadow: '0 1px 2px rgba(30,45,90,0.04), 0 4px 12px rgba(30,45,90,0.05)' },
   subDeleted: { opacity: 0.55, borderColor: C.bad },
   subHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  subCost: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 }, // ทุน/หน่วย (30 พ.ย. 69)
+  subCostLabel: { fontSize: 12, color: C.soft, fontWeight: '600' },
+  subCostInput: { width: 110, height: 36, borderWidth: 1.5, borderColor: C.line, borderRadius: 9, paddingHorizontal: 10, fontSize: 13.5, color: C.text, backgroundColor: C.surface2, textAlign: 'right', ...TABULAR },
+  subCostSrc: { flexShrink: 1, fontSize: 11.5, color: C.muted },
   subName: { flex: 1, minWidth: 0, height: 42, borderWidth: 1.5, borderColor: C.line, borderRadius: 11, paddingHorizontal: 10, fontSize: 14, color: C.text, backgroundColor: C.surface2 },
   subDel: { width: 38, height: 38, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: C.badBg },
   subQtyRow: { flexDirection: 'row', alignItems: 'stretch', gap: 8 },

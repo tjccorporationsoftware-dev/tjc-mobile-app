@@ -16,7 +16,7 @@
  * ฟอร์มแก้ไข: เริ่มติ๊กทุกรายการ เอาติ๊กออก = กลับเป็นรอส่ง (unsend_ids) · คลังรับของตีกลับแล้ว/รับทราบของขาดแล้ว = ล็อกติ๊ก
  * รูปรวมต่อหน้างาน: ส่งของ (บังคับอย่างน้อย 1 รูป) · ของตีกลับ (มีตีกลับ ต้องมีตอนบันทึกครั้งแรก) · ของขาด (มีขาด ต้องมีรูปของขาดอย่างน้อย 1 รูป รวม/รายรายการ) · งานเพิ่มเติม
  * หน้ารายการ (จัดใหม่ 29 พ.ย. 69 "ป้ายส่งจริง/ไม่ตรงสเปค/ตีกลับให้เป็นระเบียบ"): ชื่อ / สถานะ + รุ่น ซ้าย · กล่อง "ในใบ" กว้างคงที่ขวา
- *   (รายการย่อยเยื้องเข้า + ↳) → แถบแยกยอด 4 ช่องคงที่
+ *   (รายการย่อยระดับเดียวกับรายการหลัก ไม่เยื้อง) → แถบแยกยอด 4 ช่องคงที่
  *   (เฉพาะส่งไม่ครบ/ส่งซ่อม) → รายละเอียดแบบ ป้าย : ค่า (กลับคลัง/ส่งซ่อม+ร้าน · หมายเหตุไม่ตรงสเปค · รับทราบแล้ว · หมายเหตุ)
  *   → ปุ่มดูรูป "รูปจัดของ N / รูปของขาด N / รูปไม่ตรงสเปค N" แถวล่างสุด · แถวไม่มีรูปย่อ
  * หลักฐานการส่ง (รูปรวม) แสดงครั้งเดียวต่อหน้างาน: หัวหมวดสีตามประเภท | จำนวนรูป + ตารางรูป 4 ช่อง (PhotoGrid · เกิน 8 = "+N")
@@ -105,6 +105,7 @@ type Project = { key: string; rows: any[] };
 type JobState = {
   jobs: number; open: number; pending: number; must: number; closed_at: string;
   lines?: number; pending_names?: string[]; closed?: boolean; closed_by?: string; closed_on?: string; missing_count?: number; auto_closed?: boolean;
+  moved_returns?: number; // ห้ามส่งไม่ได้นำกลับตอนปิด → ไปรับคืนกับใบรอบถัดไป (30 พ.ย. 69)
   // คนกดบันทึกส่ง / บันทึกแก้ไขล่าสุด (29 พ.ย. 69 · ชื่อจาก fullname ตอนบันทึก) · ใบที่บันทึกก่อนวันนี้ = ""
   saved_by?: string; saved_on?: string; edited_by?: string; edited_on?: string;
 };
@@ -644,14 +645,16 @@ export default function DriverConfirmItems() {
   const runClose = () => {
     if (!job || jobBusy) return;
     const left = Number(job.pending) || 0;
+    const must = Number(job.must) || 0; // ห้ามส่งยังไม่นำกลับ: ปิดได้ ไปรับคืนกับใบรอบถัดไป (30 พ.ย. 69)
     const all = Number(job.lines) || rows.length;
     const names = job.pending_names || [];
     const list = names.slice(0, 12).map((n, i) => `${i + 1}. ${n}`).join("\n") + (names.length > 12 ? `\nและอีก ${names.length - 12} รายการ` : "");
     Alert.alert(
       "ปิดจบบิลนี้?",
-      left > 0
+      (left > 0
         ? `ส่งแล้ว ${all - left} จาก ${all} รายการ · ขาด ${left} รายการ\nรายการที่ยังไม่บันทึกส่งจะเป็น "ขาด" กลับไปค้างที่หน้าเช็คของส่ง (รอรับทราบ)${list ? "\n\n" + list : ""}`
-        : 'บันทึกส่งครบทุกรายการแล้ว · งานในตารางงานขนส่งของใบนี้จะเป็น "ส่งเสร็จแล้ว"',
+        : 'บันทึกส่งครบทุกรายการแล้ว · งานในตารางงานขนส่งของใบนี้จะเป็น "ส่งเสร็จแล้ว"')
+        + (must > 0 ? `\n\nห้ามส่งยังไม่นำกลับ ${must} รายการ ไปรับคืนกับใบรอบถัดไป` : ""),
       [
         { text: "ยกเลิก", style: "cancel" },
         {
@@ -661,7 +664,8 @@ export default function DriverConfirmItems() {
             setJobBusy(true);
             try {
               const d = await postJob(false);
-              Alert.alert("ปิดจบบิลแล้ว", Number(d.missing) > 0 ? `ขาด ${d.missing} รายการ กลับไปค้างที่หน้าเช็คของส่งแล้ว` : "งานในตารางงานขนส่งส่งเสร็จแล้ว");
+              Alert.alert("ปิดจบบิลแล้ว", (Number(d.missing) > 0 ? `ขาด ${d.missing} รายการ กลับไปค้างที่หน้าเช็คของส่งแล้ว` : "งานในตารางงานขนส่งส่งเสร็จแล้ว")
+                + (Number(d.moved) > 0 ? ` · ห้ามส่ง ${d.moved} รายการ ไปรับคืนกับใบรอบถัดไป` : ""));
               fetchDeliveryDetail();
             } catch (err: any) {
               Alert.alert("ปิดจบบิลไม่สำเร็จ", err?.message || "บันทึกไม่สำเร็จ");
@@ -676,9 +680,11 @@ export default function DriverConfirmItems() {
   const runReopen = () => {
     if (!job || jobBusy) return;
     const missing = Number(job.missing_count) || 0;
+    const moved = Number(job.moved_returns) || 0;
     Alert.alert(
       "ยกเลิกปิดจบบิล?",
-      missing > 0 ? `รายการที่ขาดเพราะปิดบิล ${missing} รายการ จะกลับเป็นรอส่ง · งานในตารางงานขนส่งกลับเป็นกำลังส่ง` : "งานในตารางงานขนส่งของใบนี้จะกลับเป็นกำลังส่ง",
+      (missing > 0 ? `รายการที่ขาดเพราะปิดบิล ${missing} รายการ จะกลับเป็นรอส่ง · งานในตารางงานขนส่งกลับเป็นกำลังส่ง` : "งานในตารางงานขนส่งของใบนี้จะกลับเป็นกำลังส่ง")
+        + (moved > 0 ? ` · ห้ามส่ง ${moved} รายการกลับมาให้นำกลับในใบนี้` : ""),
       [
         { text: "ไม่ใช่", style: "cancel" },
         {
@@ -1249,15 +1255,13 @@ export default function DriverConfirmItems() {
             }
             const hasPics = pack.length > 0 || missPhotos.length > 0 || specPhotos.length > 0;
             return (
-              <View key={row.id} style={[s.item, idx > 0 && s.itemSep, ln.is_sub && s.itemSub]}>
+              // รายการย่อยระดับเดียวกับรายการหลัก (เว็บ 21 พ.ย. 69 "จัดส่งไม่สนเรื่องย่อย" · ผู้ใช้ย้ำ 30 พ.ย. 69) ไม่เยื้อง ไม่มี ↳
+              <View key={row.id} style={[s.item, idx > 0 && s.itemSep]}>
                 <View style={[s.itemBar, { backgroundColor: col.bar }]} />
                 {/* ซ้าย: ชื่อ → สถานะ + รุ่น (ป้ายสถานะอยู่ตำแหน่งเดียวกันทุกแถว) · ขวา: กล่องยอดในใบกว้างคงที่ ตัวเลขเรียงเป็นคอลัมน์ */}
                 <View style={s.itemRow}>
                   <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={s.itemName}>
-                      {ln.is_sub && <Text style={s.subMark}>↳ </Text>}
-                      {ln.name || "-"}
-                    </Text>
+                    <Text style={s.itemName}>{ln.name || "-"}</Text>
                     <View style={s.itemMeta}>
                       <View style={[s.badge, { backgroundColor: col.bg }]}>
                         <Text style={[s.badgeText, { color: col.ink }]}>{stName}</Text>
@@ -1609,6 +1613,7 @@ export default function DriverConfirmItems() {
                 const left = Number(job.pending) || 0;
                 const must = Number(job.must) || 0;
                 const missing = Number(job.missing_count) || 0;
+                const moved = Number(job.moved_returns) || 0;
                 return (
                   <View style={s.jobCard}>
                     <Text style={s.jobTitle}>ปิดจบบิล</Text>
@@ -1618,6 +1623,7 @@ export default function DriverConfirmItems() {
                           <Text style={s.jobByStrong}>ปิดจบบิลแล้ว</Text> โดย {job.closed_by || "-"} · {formatThaiDate(job.closed_on || "")}
                         </Text>
                         {missing > 0 && <Text style={s.muted}>ขาดจากการปิดบิล {missing} รายการ · กลับไปค้างที่หน้าเช็คของส่ง</Text>}
+                        {moved > 0 && <Text style={s.muted}>ห้ามส่งไม่ได้นำกลับ {moved} รายการ · ไปรับคืนกับใบรอบถัดไป</Text>}
                         <TouchableOpacity style={[s.jobUndo, jobBusy && { opacity: 0.5 }]} disabled={jobBusy} onPress={runReopen} accessibilityRole="button">
                           <Text style={s.jobUndoText}>ยกเลิกปิดจบบิล</Text>
                         </TouchableOpacity>
@@ -1631,15 +1637,14 @@ export default function DriverConfirmItems() {
                     ) : (
                       <>
                         <Text style={s.muted}>
-                          {must > 0
-                            ? `ยังมีรายการห้ามส่ง ${must} รายการ กดรับคืนให้ครบก่อน จึงปิดจบบิลได้`
-                            : left > 0
-                              ? `ยังไม่บันทึกส่ง ${left} รายการ · ปิดแล้วรายการเหล่านี้เป็น "ขาด" กลับไปค้างที่หน้าเช็คของส่ง`
-                              : "บันทึกส่งครบแล้ว กดเพื่อปิดจบบิล"}
+                          {(left > 0
+                            ? `ยังไม่บันทึกส่ง ${left} รายการ · ปิดแล้วรายการเหล่านี้เป็น "ขาด" กลับไปค้างที่หน้าเช็คของส่ง`
+                            : "บันทึกส่งครบแล้ว กดเพื่อปิดจบบิล")
+                            + (must > 0 ? ` · ห้ามส่งที่ยังไม่นำกลับ ${must} รายการ ปิดแล้วไปรับคืนกับใบรอบถัดไป` : "")}
                         </Text>
                         <TouchableOpacity
-                          style={[s.jobBtn, (must > 0 || jobBusy) && { opacity: 0.5 }]}
-                          disabled={must > 0 || jobBusy}
+                          style={[s.jobBtn, jobBusy && { opacity: 0.5 }]}
+                          disabled={jobBusy}
                           onPress={runClose}
                           accessibilityRole="button"
                           accessibilityLabel="ปิดจบบิล"
@@ -1805,9 +1810,7 @@ const s = StyleSheet.create({
   itemSep: { borderTopWidth: 1, borderTopColor: "#eef2f6" },
   itemBar: { position: "absolute", left: 0, top: 10, bottom: 10, width: 3, borderTopRightRadius: 3, borderBottomRightRadius: 3 },
   itemRow: { flexDirection: "row", gap: 12, alignItems: "flex-start" },
-  itemSub: { paddingLeft: 28, backgroundColor: "#fcfdfe" }, // รายการย่อย: เยื้องเข้าใต้รายการหลัก
   itemName: { fontSize: 15.5, fontWeight: "700", color: "#0f172a", lineHeight: 22 },
-  subMark: { color: "#94a3b8", fontWeight: "600" },
   itemMeta: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 6 },
   model: { flexShrink: 1, fontSize: 12.5, color: "#64748b" },
   // กล่องยอดในใบ: กว้างคงที่ทุกแถว (ป้าย ในใบ / ตัวเลข / หน่วย)
