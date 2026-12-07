@@ -116,6 +116,7 @@ export interface ExpensePlan {
 }
 interface Claim {
   id: number;
+  no?: number; // เลขใบเบิกของวัน (เริ่ม 1 ใหม่ทุกวัน)
   who: string;
   date: string;
   data: Partial<Record<Cat, { amount: number; detail: string; files: SavedFile[] }[]>>;
@@ -143,9 +144,11 @@ export function ExpenseClaimTab({
 }) {
   const insets = useSafeAreaInsets(); // หัวฟอร์มเต็มจอไม่ทับรอยบาก/แถบสถานะ (ทุกรุ่น)
   const [rows, setRows] = useState<Claim[]>([]);
+  // 🔒 งานที่อยู่ในใบเบิกแล้ว (plan id → ใบเบิก) · 1 หน้างาน = ใบเบิกเดียว
+  const [used, setUsed] = useState<Record<number, { id: number; no: number; who: string; date: string }>>({});
   const [loading, setLoading] = useState(false);
   // ฟอร์มใบเบิก (id 0 = ใบใหม่)
-  const [form, setForm] = useState<{ id: number; pids: number[] } | null>(null);
+  const [form, setForm] = useState<{ id: number; no?: number; pids: number[] } | null>(null);
   const [exp, setExp] = useState<ExpState>(emptyState);
   const [saving, setSaving] = useState(false);
   const [docTypePicker, setDocTypePicker] = useState<{ cat: Cat; entryKey: number; list: RowList; rowKey: number } | null>(null);
@@ -156,6 +159,7 @@ export function ExpenseClaimTab({
     try {
       const res = await axios.get(SV_API, { params: { action: "expense_list", user_id: userId, date, who } });
       setRows(res.data?.status === "success" ? res.data.rows || [] : []);
+      setUsed(res.data?.status === "success" && res.data.used && !Array.isArray(res.data.used) ? res.data.used : {});
     } catch (e: any) {
       console.log("❌ expense_list:", e.response?.data || e.message);
     } finally {
@@ -167,6 +171,15 @@ export function ExpenseClaimTab({
   }, [load]);
 
   const myPlans = useMemo(() => plans.filter((p) => p.who === me), [plans, me]);
+  // งานนี้อยู่ในใบเบิกอื่นแล้ว? (ใบที่กำลังแก้ไม่นับ)
+  const lockOf = (pid: number, formId: number) => {
+    const u = used[pid];
+    return u && u.id !== formId ? u : null;
+  };
+  const thDate = (d: string) => {
+    const [y, m, dd] = (d || '').split('-');
+    return y ? `${+dd}/${+m}/${(+y + 543) % 100}` : '';
+  };
   const dayTotal = rows.reduce((s, r) => s + Number(r.total || 0), 0);
   const canWrite = !seesAll || !focus || focus === me;
 
@@ -175,7 +188,9 @@ export function ExpenseClaimTab({
     if (!myPlans.length)
       return Alert.alert("ยังไม่มีงานในแผน", "วันนี้ยังไม่มีงานในแผนของคุณ\nเพิ่มแผนงานที่แท็บจัดการแผนงานก่อน แล้วค่อยเบิก");
     setExp(emptyState());
-    setForm({ id: 0, pids: myPlans.map((p) => p.id) });
+    const free = myPlans.filter((p) => !lockOf(p.id, 0));
+    if (!free.length) return Alert.alert("งานถูกเบิกครบแล้ว", "ทุกงานในแผนวันนี้อยู่ในใบเบิกแล้ว\n1 หน้างานอยู่ได้ใบเบิกเดียว");
+    setForm({ id: 0, pids: free.map((p) => p.id) });
   };
   const openEdit = (c: Claim) => {
     const st = emptyState();
@@ -196,7 +211,7 @@ export function ExpenseClaimTab({
       };
     });
     setExp(st);
-    setForm({ id: c.id, pids: c.plan_ids });
+    setForm({ id: c.id, no: c.no, pids: c.plan_ids });
   };
   const removeClaim = (c: Claim) =>
     Alert.alert("ลบใบเบิก", `ลบใบเบิกยอด ${money(c.total)} บาท?`, [
@@ -492,7 +507,7 @@ export function ExpenseClaimTab({
             <View key={c.id} style={s.claimCard}>
               <View style={s.claimHead}>
                 <Ionicons name="receipt" size={18} color="#e17055" />
-                <Text style={s.claimTitle}>ใบเบิก #{c.id}</Text>
+                <Text style={s.claimTitle}>ใบเบิก #{c.no || c.id}</Text>
                 <Text style={s.claimTotal}>{money(c.total)} บาท</Text>
               </View>
 
@@ -583,7 +598,7 @@ export function ExpenseClaimTab({
             <TouchableOpacity onPress={() => setForm(null)} hitSlop={10}>
               <Ionicons name="arrow-back" size={24} color="#0b2540" />
             </TouchableOpacity>
-            <Text style={s.formTitle}>{form?.id ? `แก้ไขใบเบิก #${form.id}` : "เพิ่มใบเบิก"}</Text>
+            <Text style={s.formTitle}>{form?.id ? `แก้ไขใบเบิก #${form.no || form.id}` : "เพิ่มใบเบิก"}</Text>
           </View>
           {form && (
             <ScrollView contentContainerStyle={{ padding: 15, paddingBottom: 60 + insets.bottom }} keyboardShouldPersistTaps="handled">
@@ -593,25 +608,32 @@ export function ExpenseClaimTab({
                   <Ionicons name="briefcase-outline" size={20} color={PRIMARY} />
                   <Text style={[s.sectionTitle, { flex: 1 }]}> ใช้จ่ายให้งานไหนบ้าง ({form.pids.length})</Text>
                   <TouchableOpacity
-                    onPress={() => setForm({ ...form, pids: form.pids.length >= myPlans.length ? [] : myPlans.map((p) => p.id) })}
+                    onPress={() => {
+                      const free = myPlans.filter((p) => !lockOf(p.id, form.id)).map((p) => p.id);
+                      setForm({ ...form, pids: free.every((id) => form.pids.includes(id)) ? [] : free });
+                    }}
                   >
-                    <Text style={s.pickAll}>{form.pids.length >= myPlans.length ? "ไม่เลือกเลย" : "เลือกทั้งหมด"}</Text>
+                    <Text style={s.pickAll}>
+                      {myPlans.filter((p) => !lockOf(p.id, form.id)).every((p) => form.pids.includes(p.id)) ? "ไม่เลือกเลย" : "เลือกทั้งหมด"}
+                    </Text>
                   </TouchableOpacity>
                 </View>
                 <Text style={s.pickHint}>ไปหลายหน้างานแต่จ่ายครั้งเดียว (เช่น เติมน้ำมัน) = ติ๊กทุกงานที่ใช้ร่วมกัน</Text>
                 {/* หัวกลุ่มเจ้าของงาน (เหมือนหน้าเว็บ) · แอปเลือกได้เฉพาะงานของตัวเอง = กลุ่มเดียว */}
                 {myPlans.length > 0 && (
-                  <OwnerGroupHead name={me} badge="ผู้เบิก" right={`เลือก ${form.pids.filter((id) => myPlans.some((p) => p.id === id)).length}/${myPlans.length}`} />
+                  <OwnerGroupHead name={me} badge="ผู้เบิก" right={`เลือก ${form.pids.filter((id) => myPlans.some((p) => p.id === id)).length}/${myPlans.filter((p) => !lockOf(p.id, form.id)).length}`} />
                 )}
                 {myPlans.map((p) => {
                   const on = form.pids.includes(p.id);
+                  const lk = lockOf(p.id, form.id); // อยู่ในใบเบิกอื่นแล้ว → เลือกไม่ได้ (ติ๊กค้างจากข้อมูลเก่า = เอาออกได้อย่างเดียว)
                   return (
                     <TouchableOpacity
                       key={p.id}
-                      style={[s.pickRow, on && s.pickRowOn]}
+                      disabled={!!lk && !on}
+                      style={[s.pickRow, on && s.pickRowOn, !!lk && !on && s.pickRowLock, !!lk && on && s.pickRowClash]}
                       onPress={() => setForm({ ...form, pids: on ? form.pids.filter((x) => x !== p.id) : [...form.pids, p.id] })}
                     >
-                      <Ionicons name={on ? "checkbox" : "square-outline"} size={22} color={on ? "#2563eb" : "#4a6178"} />
+                      <Ionicons name={lk && !on ? "lock-closed" : on ? "checkbox" : "square-outline"} size={22} color={lk ? (on ? "#dc2626" : "#94a3b8") : on ? "#2563eb" : "#4a6178"} />
                       <View style={{ flex: 1 }}>
                         <Text style={s.pickName} numberOfLines={1}>
                           {p.agency}
@@ -619,6 +641,11 @@ export function ExpenseClaimTab({
                         {!!p.place && (
                           <Text style={s.pickPlace} numberOfLines={1}>
                             📍 {p.place}
+                          </Text>
+                        )}
+                        {!!lk && (
+                          <Text style={[s.pickLock, on && { color: "#dc2626" }]} numberOfLines={2}>
+                            อยู่ในใบเบิก #{lk.no} ของ {lk.who} ({thDate(lk.date)}) แล้ว{on ? " · เอาติ๊กออกก่อนบันทึก" : ""}
                           </Text>
                         )}
                       </View>
@@ -744,6 +771,9 @@ const s = StyleSheet.create({
   pickAll: { color: PRIMARY, fontWeight: "800", fontSize: 13 },
   pickHint: { fontSize: 12, color: "#64748b", marginBottom: 8 },
   pickRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 10, paddingVertical: 10, borderRadius: 12, borderWidth: 1, borderColor: "#e3e9f0", marginBottom: 6, backgroundColor: "#fff" },
+  pickRowLock: { opacity: 0.6, backgroundColor: "#f8fafc" },
+  pickRowClash: { borderColor: "#fca5a5", backgroundColor: "#fef2f2" },
+  pickLock: { color: "#b45309", fontSize: 12, fontWeight: "600", marginTop: 2 },
   pickRowOn: { borderColor: "#2563eb", backgroundColor: "#eef1f4" },
   pickName: { fontSize: 14, fontWeight: "700", color: "#0b2540" },
   pickPlace: { fontSize: 12, color: "#64748b", marginTop: 1 },
