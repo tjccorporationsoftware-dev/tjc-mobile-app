@@ -125,7 +125,7 @@ const MENU_GROUPS: {
     icon: "create",
     colors: ["#0d9488", "#2dd4bf"],
     items: [
-      "write_report",
+      "sales_visit_map",
       "PurchaseReport",
       "OnlinemarketingReport",
       "AdminReport",
@@ -772,7 +772,17 @@ export default function DrawerLayout() {
       {/* 3. หมวดรายงานการทำงาน (รวม 4 ฝ่าย) */}
       <Drawer.Screen
         name="write_report"
-        options={getDrawerOptions("รายงานฝ่ายขาย", "create", "Report.php")}
+        // คง route ไว้สำหรับเปิดฟอร์มแก้ไขจากระบบเยี่ยมลูกค้า แต่ไม่แสดงในเมนูด้านข้าง
+        options={{ ...getDrawerOptions("รายงานฝ่ายขาย", "create", "Report.php"), drawerItemStyle: { display: "none" as const } }}
+      />
+      {/* ระบบเยี่ยมลูกค้าเซลส์ (เว็บ sales_visit_map.php) — แผนที่เช็คอิน + แผนงานวันนี้ */}
+      <Drawer.Screen
+        name="sales_visit_map"
+        options={getDrawerOptions(
+          "ระบบเยี่ยมลูกค้าเซลส์",
+          "location",
+          "sales_visit_map.php",
+        )}
       />
       <Drawer.Screen
         name="PurchaseReport"

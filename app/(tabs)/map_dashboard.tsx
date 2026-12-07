@@ -185,7 +185,8 @@ export default function MapDashboardScreen() {
       <MapView
         ref={mapRef}
         style={StyleSheet.absoluteFill}
-        provider={PROVIDER_GOOGLE}
+        // iOS ใช้ Apple Maps (ไม่มี Google Maps API key ฝั่ง iOS) — Android ใช้ Google
+        provider={Platform.OS === "android" ? PROVIDER_GOOGLE : undefined}
         mapType={mapType}
         initialRegion={{
           latitude: 13.7563,

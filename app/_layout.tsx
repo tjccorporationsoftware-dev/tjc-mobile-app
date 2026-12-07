@@ -56,7 +56,23 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     const loadUser = async () => {
       try {
         const storedUser = await AsyncStorage.getItem("user");
-        if (storedUser) setUser(JSON.parse(storedUser));
+        if (storedUser) {
+          const u: UserData = JSON.parse(storedUser);
+          setUser(u);
+          // สิทธิ์หน้าล่าสุดจากเซิร์ฟเวอร์ (ปลดล็อก PIN ไม่ได้ล็อกอินใหม่ → สิทธิ์ที่เพิ่งให้จะไม่ขึ้นเมนูถ้าไม่ดึงใหม่)
+          //   ไม่รอผล · ออฟไลน์/เซิร์ฟเวอร์ล่ม = ใช้สิทธิ์เดิมที่เก็บไว้
+          if (u?.id) {
+            axios
+              .get(`${API_BASE}/api_mobile.php`, { params: { action: "get_my_pages", user_id: u.id } })
+              .then(async (res) => {
+                if (res.data?.status !== "success" || !Array.isArray(res.data.allowed_pages)) return;
+                const fresh: UserData = { ...u, role: res.data.role || u.role, allowed_pages: res.data.allowed_pages };
+                setUser(fresh);
+                await AsyncStorage.setItem("user", JSON.stringify(fresh));
+              })
+              .catch(() => {});
+          }
+        }
       } catch (e) {
         console.error("Load user error:", e);
       } finally {
