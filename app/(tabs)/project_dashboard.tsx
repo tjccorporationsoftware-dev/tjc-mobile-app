@@ -1102,6 +1102,8 @@ export default function ProjectDashboardScreen({ onNavigate }: ProjectDashboardS
     poi_id: number; po_id: number; po_number: string; order_date: string; supplier_name: string;
     has_tax_invoice: number; tax_invoice_2: number; slip_file: string;
     buy_quantity: number; buy_unit_price: number; total_price: number; note: string; is_claim: number;
+    // 30 พ.ย. 69: รายการย่อยของบรรทัด (ทุน/หน่วย + รวม) · บิลเบิกสต๊อก · เซิร์ฟเวอร์ตัวเก่าไม่ส่ง = ไม่มี
+    subs?: { name: string; qty: number; unit_price: number; total: number }[]; is_stock?: number;
   }
   const [poManageModal, setPoManageModal] = useState<{
     visible: boolean; itemId?: number; itemName?: string; itemPurchaseStatus?: string; lines: PoLine[]; loading: boolean; busyPoiId?: number;
@@ -2657,7 +2659,7 @@ export default function ProjectDashboardScreen({ onNavigate }: ProjectDashboardS
                       style={styles.pickerModalOption}
                       onPress={() => {
                         setDoPickerModal((s) => ({ ...s, visible: false }));
-                        router.push({ pathname: '/DriverConfirmItems', params: { do_no: no } } as never);
+                        router.push({ pathname: '/DriverConfirmItems', params: { do_no: no, from: 'project_dashboard' } } as never);
                       }}
                     >
                       <Text style={styles.pickerModalOptionText}>{no}</Text>
@@ -4192,7 +4194,26 @@ export default function ProjectDashboardScreen({ onNavigate }: ProjectDashboardS
                 ) : poManageModal.lines.length === 0 ? (
                   <Text style={styles.itemEmptyText}>ยังไม่มีประวัติการสั่งซื้อ/เบิกของรายการนี้</Text>
                 ) : (
-                  poManageModal.lines.map((l) => (
+                  <>
+                  {/* สรุปเบิกสต๊อก (30 พ.ย. 69 เหมือนหัวป๊อปอัปประวัติเบิกสต๊อกของเว็บ): กี่ครั้ง · มูลค่ารวม (หลัก + ย่อย) */}
+                  {(() => {
+                    const stock = poManageModal.lines.filter((x) => x.is_stock);
+                    if (!stock.length) return null;
+                    const sum = stock.reduce((t, x) => t + (Number(x.buy_quantity) || 0) * (Number(x.buy_unit_price) || 0) + (x.subs || []).reduce((a, s) => a + (Number(s.total) || 0), 0), 0);
+                    return (
+                      <View style={styles.stockSum}>
+                        <Text style={styles.stockSumLabel}>เบิกสต๊อก {stock.length} ครั้ง · มูลค่ารวม</Text>
+                        <Text style={styles.stockSumValue}>{formatBaht(sum)}</Text>
+                      </View>
+                    );
+                  })()}
+                  {poManageModal.lines.map((l) => {
+                    const subs = l.subs || [];
+                    const mainQty = Number(l.buy_quantity) || 0;
+                    const subsOnly = subs.length > 0 && mainQty <= 0; // เบิก/ซื้อเฉพาะรายการย่อย
+                    const mainTotal = mainQty * (Number(l.buy_unit_price) || 0);
+                    const subsTotal = subs.reduce((a, s) => a + (Number(s.total) || 0), 0);
+                    return (
                     <View key={l.poi_id} style={styles.poLineCard}>
                       <View style={styles.poLineTopRow}>
                         <View style={{ flex: 1 }}>
@@ -4209,6 +4230,40 @@ export default function ProjectDashboardScreen({ onNavigate }: ProjectDashboardS
                           <Ionicons name="trash-outline" size={13} color="#ef4444" />
                         </TouchableOpacity>
                       </View>
+                      {subs.length > 0 ? (
+                        // มีรายการย่อย: ตารางแบ่งช่อง รายการ / จำนวน / ทุน/หน่วย / รวม + รวมครั้งนี้ (30 พ.ย. 69 เหมือนเว็บ)
+                        <View style={styles.subTable}>
+                          <View style={[styles.subRow, styles.subRowHead]}>
+                            <Text style={[styles.subCellName, styles.subHeadText]}>รายการ</Text>
+                            <Text style={[styles.subCellQty, styles.subHeadText]}>จำนวน</Text>
+                            <Text style={[styles.subCellNum, styles.subHeadText]}>ทุน/หน่วย</Text>
+                            <Text style={[styles.subCellNum, styles.subHeadText]}>รวม</Text>
+                          </View>
+                          {!subsOnly && (
+                            <View style={styles.subRow}>
+                              <Text style={styles.subCellName}>รายการหลัก</Text>
+                              <Text style={styles.subCellQty}>{mainQty.toLocaleString()}</Text>
+                              <Text style={styles.subCellNum}>{formatBaht(l.buy_unit_price)}</Text>
+                              <Text style={styles.subCellNum}>{formatBaht(mainTotal)}</Text>
+                            </View>
+                          )}
+                          {subs.map((sItem, si) => (
+                            <View key={si} style={styles.subRow}>
+                              <Text style={styles.subCellName}>
+                                <Text style={styles.subKind}>ย่อย </Text>
+                                {sItem.name}
+                              </Text>
+                              <Text style={styles.subCellQty}>{(Number(sItem.qty) || 0).toLocaleString()}</Text>
+                              <Text style={styles.subCellNum}>{formatBaht(sItem.unit_price)}</Text>
+                              <Text style={styles.subCellNum}>{formatBaht(sItem.total)}</Text>
+                            </View>
+                          ))}
+                          <View style={[styles.subRow, styles.subRowTotal]}>
+                            <Text style={[styles.subCellTotalLabel]}>{subsOnly ? 'รวมครั้งนี้ (รายการย่อย)' : 'รวมครั้งนี้'}</Text>
+                            <Text style={[styles.subCellNum, styles.subTotalValue]}>{formatBaht(mainTotal + subsTotal)}</Text>
+                          </View>
+                        </View>
+                      ) : (
                       <View style={styles.poLineGrid}>
                         <View style={styles.itemGridCell}>
                           <Text style={styles.itemGridLabel}>จำนวน</Text>
@@ -4223,6 +4278,7 @@ export default function ProjectDashboardScreen({ onNavigate }: ProjectDashboardS
                           <Text style={styles.itemGridValue}>{formatBaht(l.total_price)}</Text>
                         </View>
                       </View>
+                      )}
                       <View style={styles.poLineChipRow}>
                         <TouchableOpacity
                           style={[styles.poLineChip, l.has_tax_invoice ? { backgroundColor: '#ecfdf5', borderColor: '#a7f3d0' } : { backgroundColor: '#f8fafc', borderColor: '#e2e8f0' }]}
@@ -4263,7 +4319,9 @@ export default function ProjectDashboardScreen({ onNavigate }: ProjectDashboardS
                         </TouchableOpacity>
                       </View>
                     </View>
-                  ))
+                    );
+                  })}
+                  </>
                 )}
               </ScrollView>
 
@@ -5069,6 +5127,21 @@ const styles = StyleSheet.create({
   poLineSupplier: { fontSize: 10.5, color: '#94a3b8', marginTop: 1 },
   poLineDeleteBtn: { width: 26, height: 26, borderRadius: 13, backgroundColor: '#fef2f2', alignItems: 'center', justifyContent: 'center' },
   poLineGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 6 },
+  // ตารางรายการย่อยในการ์ด PO + สรุปเบิกสต๊อก (30 พ.ย. 69 · แบ่งช่องชัดแบบป๊อปอัปเว็บ)
+  stockSum: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', paddingVertical: 8, paddingHorizontal: 2, marginBottom: 6, borderBottomWidth: 1, borderBottomColor: '#e5e9f0' },
+  stockSumLabel: { fontSize: 12, color: '#64748b' },
+  stockSumValue: { fontSize: 15, fontWeight: '800', color: '#047857' },
+  subTable: { marginTop: 8, borderWidth: 1, borderColor: '#dfe4ec', borderRadius: 8, overflow: 'hidden', backgroundColor: '#fff' },
+  subRow: { flexDirection: 'row', alignItems: 'flex-start', borderTopWidth: 1, borderTopColor: '#e9edf3' },
+  subRowHead: { backgroundColor: '#f4f6f9', borderTopWidth: 0 },
+  subRowTotal: { backgroundColor: '#f8fafc' },
+  subHeadText: { fontSize: 10.5, fontWeight: '700', color: '#64748b' },
+  subCellName: { flex: 1, minWidth: 0, paddingVertical: 6, paddingHorizontal: 8, fontSize: 12, color: '#0f172a' },
+  subCellQty: { width: 44, paddingVertical: 6, paddingHorizontal: 6, fontSize: 12, color: '#0f172a', textAlign: 'right', borderLeftWidth: 1, borderLeftColor: '#e9edf3' },
+  subCellNum: { width: 82, paddingVertical: 6, paddingHorizontal: 6, fontSize: 12, color: '#0f172a', textAlign: 'right', borderLeftWidth: 1, borderLeftColor: '#e9edf3' },
+  subCellTotalLabel: { flex: 1, paddingVertical: 6, paddingHorizontal: 8, fontSize: 12, fontWeight: '700', color: '#475569', textAlign: 'right' },
+  subTotalValue: { fontWeight: '800' },
+  subKind: { fontSize: 10.5, color: '#94a3b8' },
   poLineChipRow: { flexDirection: 'row', gap: 6, marginTop: 8, flexWrap: 'wrap' },
   poLineChip: { flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 50, paddingHorizontal: 9, paddingVertical: 5, borderWidth: 1 },
   poLineChipText: { fontSize: 10, fontWeight: '700' },

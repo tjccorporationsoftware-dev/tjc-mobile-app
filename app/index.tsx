@@ -22,6 +22,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Defs, LinearGradient as SvgLinearGradient, Path, RadialGradient, Stop } from "react-native-svg";
+import { homeRoute } from "../service/homePage";
 import { useAuth } from "./_layout";
 
 // ⚠️ หน้านี้ใช้ Animated ของ react-native (useNativeDriver) ทั้งหมด — ห้ามใช้ react-native-reanimated
@@ -473,6 +474,11 @@ export default function LoginScreen() {
 
   const { signIn } = useAuth();
   const router = useRouter();
+  // InitialLayout พาไปหน้าแรกแล้ว (จอนี้ถูกแทนที่) = ไม่พาซ้ำ
+  const mountedRef = useRef(true);
+  useEffect(() => () => {
+    mountedRef.current = false;
+  }, []);
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const passRef = useRef<React.ComponentRef<typeof TextInput>>(null);
@@ -528,8 +534,12 @@ export default function LoginScreen() {
     const holdLoading = (ms: number) => sleep(Math.max(0, ms - (Date.now() - startedAt)));
     try {
       // ไม่ log รหัสผ่านลง console (เดิม log ทั้ง username/password)
-      // ฉากสำเร็จต้องเล่นใน beforeCommit — พอ signIn เซ็ต user แล้ว InitialLayout จะพาไปหน้า news ทันที
+      // ฉากสำเร็จต้องเล่นใน beforeCommit — พอ signIn เซ็ต user แล้ว InitialLayout จะพาไปหน้าแรกทันที
+      // หน้าแรก = ปุ่มรูปบ้านในหน้าจัดแถบเมนูบนเว็บ (service/homePage.ts · 29 พ.ย. 69) · ขอระหว่างเล่นฉากสำเร็จ ไปถึงแล้วไม่ต้องรอ
+      let loggedId: string | number = "";
       const success = await signIn(username, password, async (u) => {
+        loggedId = u.id;
+        void homeRoute(u.id);
         await holdLoading(1200);
         setWelcomeName(u.fullname || u.username);
         setPhase("success");
@@ -537,7 +547,8 @@ export default function LoginScreen() {
       });
 
       if (success) {
-        router.replace("/(tabs)/news");
+        const route = await homeRoute(loggedId);
+        if (mountedRef.current) router.replace(route as never);
       } else {
         await holdLoading(800);
         setPhase("idle");

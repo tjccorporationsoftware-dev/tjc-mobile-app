@@ -556,7 +556,6 @@ export default function DrawerLayout() {
             (id: string) => !readIds.includes(id),
           ).length;
 
-          console.log("📊 Unread Count Update:", unreadCount); // ใส่ไว้ดู Debug ใน Console
           setImmigrationBadge(unreadCount);
         }
       } catch (e) {
@@ -634,8 +633,6 @@ export default function DrawerLayout() {
             }
           });
 
-          // ✅ 1. เพิ่มบรรทัดนี้ เพื่อดูว่ามันนับได้กี่งาน
-          console.log("🔥 Boss Unread Count:", unreadCount);
           setBossBadge(unreadCount);
         }
       } catch (e) {

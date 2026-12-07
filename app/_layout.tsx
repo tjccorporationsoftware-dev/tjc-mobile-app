@@ -1,12 +1,14 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import axios from "axios";
 import { Stack, useRouter, useSegments } from "expo-router";
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, LogBox, View } from "react-native";
 import { configureReanimatedLogger, ReanimatedLogLevel } from "react-native-reanimated";
 import { AppLockGate } from "../components/AppLock";
+import { AppVersionCheck } from "../components/AppVersionCheck";
 import { AutoUpdate } from "../components/AutoUpdate";
 import { API_BASE } from "../constants/config";
+import { homeRoute } from "../service/homePage";
 import { unregisterPush, usePushNotifications } from "../service/push";
 
 // เมนูข้าง (react-native-drawer-layout 4.2.12 ล่าสุด) ส่ง dependency array ให้ hook ของ Reanimated 4.7
@@ -162,21 +164,30 @@ function InitialLayout() {
     setTimeout(() => setIsReady(true), 100);
   }, []);
 
+  const atLoginPage =
+    (segments as string[]).length === 0 ||
+    (segments as string[])[0] === "index";
+  // ตอนได้หน้าแรกจากเซิร์ฟเวอร์ ยังอยู่หน้า login + ผู้ใช้คนเดิมไหม (ระหว่างรอถูกพาไปหน้าอื่น/ออกจากระบบ = ไม่พาซ้ำ)
+  const atLoginRef = useRef(atLoginPage);
+  atLoginRef.current = atLoginPage;
+  const userIdRef = useRef(user?.id);
+  userIdRef.current = user?.id;
+
   useEffect(() => {
     if (isLoading || !isReady) return;
 
     const inTabsGroup = segments[0] === "(tabs)";
 
-    const atLoginPage =
-      (segments as string[]).length === 0 ||
-      (segments as string[])[0] === "index";
-
     if (!user && inTabsGroup) {
       // 1. ถ้าไม่มี User แต่อยู่หน้าข้างใน -> เตะออกไปหน้า Login
       router.replace("/");
     } else if (user && atLoginPage) {
-      // ✅ [ปรับแก้ตรงนี้] ไม่ว่า Role ไหน ก็ให้ไปหน้า news ทันที
-      router.replace("/(tabs)/news");
+      // หน้าแรก = ที่ตั้งด้วยปุ่มรูปบ้านในหน้าจัดแถบเมนูบนเว็บ (service/homePage.ts · 29 พ.ย. 69 "เชื่อมกับแอปด้วย")
+      //   ไม่ได้ตั้ง / หน้านั้นไม่มีในแอป / เน็ตช้า = หน้า news แบบเดิม
+      const uid = user.id;
+      void homeRoute(uid).then((route) => {
+        if (atLoginRef.current && userIdRef.current === uid) router.replace(route as never);
+      });
     }
   }, [user, segments, isLoading, isReady]);
 
@@ -205,6 +216,8 @@ export default function RootLayout() {
     <AuthProvider>
       <InitialLayout />
       <AutoUpdate />
+      {/* เช็ค build ใหม่ (service/appVersion.ts) — ต้องเป็นตัวท้ายสุด ป๊อปอัปจะได้ทับทั้งแอป รวมหน้า login */}
+      <AppVersionCheck />
     </AuthProvider>
   );
 }
