@@ -10,6 +10,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ActivityIndicator,
   Alert,
+  DeviceEventEmitter,
   FlatList,
   Image,
   Keyboard,
@@ -38,6 +39,7 @@ import {
   PlanCard,
   ReorderTabs,
   SalesVisitBoard,
+  SALES_VISIT_REFRESH_EVENT,
   SalesVisitTab,
   TabDef,
 } from "../../components/SalesVisitBoard";
@@ -1661,6 +1663,7 @@ export default function WriteReportScreen({
         { headers: { "Content-Type": "multipart/form-data" } },
       );
       if (res.data.status === "success") {
+        DeviceEventEmitter.emit(SALES_VISIT_REFRESH_EVENT);
         if (linkedPlanId) AsyncStorage.removeItem(draftKey(linkedPlanId)).catch(() => {}); // บันทึกแล้ว = ไม่ต้องเก็บร่าง
         Alert.alert("สำเร็จ", "บันทึกเรียบร้อย", [
           {
@@ -2713,13 +2716,13 @@ export default function WriteReportScreen({
             <View style={[styles.lostNote, { marginTop: 0 }]}>
               <Ionicons name="close-circle" size={16} color={COLORS.red} />
               <Text style={styles.lostNoteText}>
-                ไม่ได้งาน — กรอกรายละเอียดงานได้เหมือนได้งาน (สถานะงาน = ไม่ได้งาน)
+                ไม่ได้งาน — ไม่ต้องกรอกรายละเอียดงานเพิ่มเติม
               </Text>
             </View>
           )}
         </View>
 
-        {<View style={{ marginTop: 15 }}>
+        {!allLost && (<View style={{ marginTop: 15 }}>
           {workBoxes.map((box, index) => (
             <Animated.View
               key={box.id}
@@ -3118,9 +3121,9 @@ export default function WriteReportScreen({
             activeOpacity={0.7}
           >
             <Ionicons name="add-circle" size={24} color="white" />
-            <Text style={styles.addWorkBtnText}>{allLost ? " เพิ่มลูกค้าถัดไป" : " เพิ่มงาน/ลูกค้าถัดไป"}</Text>
+            <Text style={styles.addWorkBtnText}> เพิ่มงาน/ลูกค้าถัดไป</Text>
           </TouchableOpacity>
-        </View>}
+        </View>)}
 
         {/* 📍 สถานที่ใหม่ของนัดครั้งถัดไป (อยู่นอกส่วน "นอกสถานที่" — เปิดได้ทุกประเภทงาน) */}
         <PinPickerModal

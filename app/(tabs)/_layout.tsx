@@ -775,11 +775,16 @@ export default function DrawerLayout() {
       {/* ระบบเยี่ยมลูกค้าเซลส์ (เว็บ sales_visit_map.php) — แผนที่เช็คอิน + แผนงานวันนี้ */}
       <Drawer.Screen
         name="sales_visit_map"
-        options={getDrawerOptions(
-          "ระบบเยี่ยมลูกค้าเซลส์",
-          "location",
-          "sales_visit_map.php",
-        )}
+        // เปิดระบบเยี่ยมลูกค้าเซลส์ให้ผู้ใช้ที่ล็อกอินทุกบัญชี โดยไม่ต้องตั้ง
+        // allowed_pages รายบุคคล; ข้อมูลที่เห็นยังถูกกรองตาม user_id โดย API
+        options={{
+          ...getDrawerOptions(
+            "ระบบเยี่ยมลูกค้าเซลส์",
+            "location",
+            "sales_visit_map.php",
+          ),
+          drawerItemStyle: styles.drawerItem,
+        }}
       />
       <Drawer.Screen
         name="PurchaseReport"

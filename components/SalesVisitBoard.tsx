@@ -21,6 +21,7 @@ import * as Location from "expo-location";
 import {
   ActivityIndicator,
   Animated as RNAnimated,
+  DeviceEventEmitter,
   PanResponder,
   Vibration,
   Alert,
@@ -51,6 +52,7 @@ import { fmtLatLng, openInGoogleMaps, PinPickerModal, PinPoint } from "./PinPick
 import { ExpenseClaimTab } from "./ExpenseClaimTab";
 import OwnerTag from "./OwnerTag";
 const SV_API = `${API_MODULES}/sales_visit_API_mobile.php`;
+export const SALES_VISIT_REFRESH_EVENT = "salesVisitRefresh";
 // โหลดฟอร์มรายงานเมื่อกดแก้ไขเท่านั้น เพื่อเปิดเป็นป๊อปอัปเหนือแผนที่โดยไม่เปลี่ยนหน้า
 const InlineWriteReportScreen = React.lazy(() => import("../app/(tabs)/write_report"));
 // ธีมหลักของแอป (น้ำเงินเดียวกับหน้ารายงานฝ่ายขาย / แถบหัวแอป)
@@ -271,28 +273,33 @@ export function SalesVisitBoard({
   const [dayReports, setDayReports] = useState<any[]>([]);
   const [dayReadyFor, setDayReadyFor] = useState<string | null>(null); // วันที่โหลดรายงานเสร็จแล้ว
   const dayDate = data?.date;
-  React.useEffect(() => {
-    if (!dayDate || !user?.fullname) return setDayReports([]);
-    let cancelled = false;
-    axios
-      .get(`${API_BASE}/api_mobile.php?action=get_history`, {
+  const dayReportsRequest = useRef(0);
+  const loadDayReports = useCallback(async () => {
+    const request = ++dayReportsRequest.current;
+    if (!dayDate || !user?.fullname) {
+      setDayReports([]);
+      return;
+    }
+    try {
+      const res = await axios.get(`${API_BASE}/api_mobile.php?action=get_history`, {
         params: { reporter_name: user.fullname, start_date: dayDate, end_date: dayDate },
-      })
-      .then((res) => {
-        if (cancelled) return;
-        const rows: any[] = Array.isArray(res.data?.history) ? res.data.history : [];
-        setDayReports(rows.filter((r) => String(r.report_date || "").slice(0, 10) === dayDate && r.source_type === "sales"));
-        setDayReadyFor(dayDate);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setDayReports([]);
-        setDayReadyFor(dayDate);
       });
-    return () => {
-      cancelled = true;
-    };
+      if (request !== dayReportsRequest.current) return;
+      const rows: any[] = Array.isArray(res.data?.history) ? res.data.history : [];
+      setDayReports(rows.filter((r) => String(r.report_date || "").slice(0, 10) === dayDate && r.source_type === "sales"));
+    } catch {
+      if (request !== dayReportsRequest.current) return;
+      setDayReports([]);
+    } finally {
+      if (request === dayReportsRequest.current) setDayReadyFor(dayDate);
+    }
   }, [dayDate, user?.fullname]);
+  React.useEffect(() => {
+    void loadDayReports();
+    return () => {
+      dayReportsRequest.current += 1;
+    };
+  }, [loadDayReports]);
   // แผนของวันนี้: ผูกรายงานเฉพาะรายงานที่บันทึกในวันนี้เท่านั้น
   // รายการนัดหมายวันถัดไปที่สร้างจากรายงานวันก่อนหน้า จะไม่ถือว่าเรียบร้อยและแสดงเป็นฟอร์มว่าง
   const dayRidSet = useMemo(() => new Set(dayReports.map((r) => Number(r.id))), [dayReports]);
@@ -397,6 +404,17 @@ export function SalesVisitBoard({
       load();
     }, [load]),
   );
+
+  // The report form can be displayed over this screen without a focus change.
+  // Refresh all check-in-derived data as soon as that form saves successfully.
+  React.useEffect(() => {
+    const sub = DeviceEventEmitter.addListener(SALES_VISIT_REFRESH_EVENT, () => {
+      void load();
+      void loadCounts();
+      void loadDayReports();
+    });
+    return () => sub.remove();
+  }, [load, loadCounts, loadDayReports]);
 
   const goDate = (d: string) => {
     setDate(d);
@@ -509,10 +527,27 @@ export function SalesVisitBoard({
     () => plansToday.filter((p) => (!focus || p.who === focus) && p.lat != null && p.lng != null),
     [plansToday, focus],
   );
+  // จุดเช็คอินที่เคยผูกกับงาน แต่สถานะงานถูกยกเลิก/ไม่อยู่ในพื้นที่แล้ว
+  // ต้องไม่กลับมาแสดงในหมุดดิบและเส้นเวลา แม้ API จะยังส่ง at_site/time เดิมมา
+  // ถ้าจุดเดียวกันยังผูกกับงานที่มีสถานะอยู่ ให้คงไว้
+  const cancelledStopIds = useMemo(() => {
+    const cancelled = new Set<number>();
+    const stillUsed = new Set<number>();
+    plansToday.forEach((p) => {
+      const ids = [p.rid, p.src_rid].map(Number).filter(Boolean);
+      ids.forEach((id) => (!isDone(p) && !isEntered(p) ? cancelled.add(id) : stillUsed.add(id)));
+    });
+    stillUsed.forEach((id) => cancelled.delete(id));
+    return cancelled;
+  }, [plansToday]);
+  const visibleStopsOf = useCallback(
+    (person: Person) => person.stops.filter((stop) => !cancelledStopIds.has(Number(stop.id))),
+    [cancelledStopIds],
+  );
   // เลื่อนแผนที่ให้เห็นทุกจุดที่แสดง (จุดเช็คอิน + หมุดสถานที่ในแผน)
   const fitAll = useCallback(() => {
     const coords = [
-      ...shownPeople.flatMap((p) => p.stops.map((s) => ({ latitude: s.lat, longitude: s.lng }))),
+      ...shownPeople.flatMap((p) => visibleStopsOf(p).map((s) => ({ latitude: s.lat, longitude: s.lng }))),
       ...planPins.map((p) => ({ latitude: Number(p.lat), longitude: Number(p.lng) })),
     ];
     if (!coords.length || !mapRef.current) return;
@@ -538,7 +573,7 @@ export function SalesVisitBoard({
         animated: true,
       });
     }
-  }, [shownPeople, planPins, panelOpen, panelW]);
+  }, [shownPeople, visibleStopsOf, planPins, panelOpen, panelW]);
 
   React.useEffect(() => {
     const t = setTimeout(fitAll, 400);
@@ -574,15 +609,16 @@ export function SalesVisitBoard({
     if (!p.unarrived && p.src_rid && stopTimeOf.has(Number(p.src_rid))) return stopTimeOf.get(Number(p.src_rid)) || "99:99";
     // เช็คอินอยู่ในรัศมีหมุด (≤ 500 ม.) = ไปถึงจุดนั้นแล้วตามตำแหน่งจริง → นับลำดับ + รวมเป็นหมุดเดียวเสมอ
     //   (แม้กด "ยกเลิกเข้าพื้นที่" — งานไม่เรียบร้อย หมุดเป็นสีขาว แต่ไม่แยกเป็น 2 จุดซ้อนกัน)
-    if (p.at_site && p.time) return p.time;
     if (p.unarrived) return "";
+    // `at_site`/`time` อาจเป็นค่าค้างหลังยกเลิก จึงนับได้เฉพาะสถานะที่ยัง active
+    if (p.at_site && p.time && (isDone(p) || isEntered(p))) return p.time;
     if (p.visited && p.time) return p.time;
     if (p.entered) return p.entered;
     if (isDone(p)) return p.arrived || "99:99";
     return "";
   };
   // 🔢 ลำดับการไปของแต่ละคน (เลข 1 2 3 บนหมุด + เส้นโยง) = ลำดับเวลาเช็คอินจริง · ยังไม่ได้ไป = ไม่มีเลข
-  //   หมุดที่อยู่ใกล้กันไม่เกิน ~30 ม. (สถานที่เดียวกัน) รวมเป็นหมุดเดียว แสดงเลขรวม เช่น "1,2" — ไม่งั้นเลขซ้อนกันจนเห็นแค่ตัวบน
+  //   หมุดที่อยู่ใกล้กันไม่เกิน ~30 ม. จะแยกเป็นคนละหมุดและกระจายตำแหน่งแสดงผลเล็กน้อย เพื่อให้แตะเลือกแต่ละงานได้
   const visitOrder = useMemo(() => {
     const no = new Map<number, number>();
     const routes: { who: string; pts: { latitude: number; longitude: number }[] }[] = [];
@@ -617,25 +653,46 @@ export function SalesVisitBoard({
       const seq = [...visited, ...all.filter((p) => !visited.includes(p))];
       const pinned = seq.filter((p) => p.lat != null && p.lng != null);
       const mine: typeof markers = [];
-      pinned.forEach((p) => {
+      const displayPoint = (p: Plan) => {
         const pt = { lat: Number(p.lat), lng: Number(p.lng) };
-        const m = mine.find((x) => near(x, pt));
-        if (m) {
-          m.plans.push(p);
-          m.nos.push(no.get(p.id) ?? 0);
-        } else mine.push({ key: `${g.who}-${p.id}`, who: g.who, ...pt, plans: [p], nos: [no.get(p.id) ?? 0] });
+        const overlap = pinned.filter((q) => near({ lat: Number(q.lat), lng: Number(q.lng) }, pt));
+        const overlapIndex = overlap.findIndex((q) => q.id === p.id);
+        const angle = overlap.length > 1 ? (Math.PI * 2 * overlapIndex) / overlap.length : 0;
+        const spread = overlap.length > 1 ? 0.00011 : 0;
+        return {
+          lat: pt.lat + Math.cos(angle) * spread,
+          lng: pt.lng + Math.sin(angle) * spread,
+        };
+      };
+      pinned.forEach((p) => {
+        // งานที่พิกัดทับ/ใกล้กันมากต้องแสดงแยกทุกงาน ไม่รวมเป็นหมุดเดียว
+        // จึงกระจายเฉพาะตำแหน่ง "แสดงผล" ราว 12 ม. รอบพิกัดจริง
+        const pt = displayPoint(p);
+        mine.push({
+          key: `${g.who}-${p.id}`,
+          who: g.who,
+          lat: pt.lat,
+          lng: pt.lng,
+          plans: [p],
+          nos: [no.get(p.id) ?? 0],
+        });
       });
       markers.push(...mine);
-      // เส้นโยงเฉพาะจุดที่ไปแล้ว ตามลำดับเวลาเช็คอิน (ข้ามจุดซ้ำที่อยู่ที่เดียวกันติดกัน)
+      // เส้นทางใช้จุดเช็คอินจริงทั้งหมดของคนนี้ เรียงตามเวลา ไม่จำกัดแค่
+      // งานที่มีหมุดในแผน เพื่อให้เส้นวิ่งครบทุกจุดที่เช็คอิน
       const pts: { latitude: number; longitude: number }[] = [];
-      pinned.filter((p) => no.has(p.id)).forEach((p) => {
-        const pt = { lat: Number(p.lat), lng: Number(p.lng) };
+      const personStops = (people.find((person) => person.name === g.who)?.stops ?? [])
+        .filter((stop) => !cancelledStopIds.has(Number(stop.id)))
+        .sort((a, b) => (a.time || "99:99").localeCompare(b.time || "99:99"));
+      personStops.forEach((stop) => {
+        const pt = { lat: stop.lat, lng: stop.lng };
         const last = pts[pts.length - 1];
         if (!last || !near({ lat: last.latitude, lng: last.longitude }, pt)) pts.push({ latitude: pt.lat, longitude: pt.lng });
       });
       if (pts.length > 1) routes.push({ who: g.who, pts });
     });
-    // จุดเช็คอินที่ตรงกับงานที่ปักหมุดไว้ → แสดงเป็นหมุดของงานนั้นแทน (ไม่ซ้อนหมุดเช็คอินอีกอัน)
+    // จุดเช็คอินที่ผูกกับหมุดแผนงานแล้ว ใช้หมุดแผนงานแสดงแทนเพื่อไม่ให้ซ้อนกัน
+    // งานที่ถูกยกเลิกไม่มีเลขใน `no` จึงไม่ซ่อนจุดเช็คอินของงานนั้นโดยไม่ตั้งใจ
     const hideStops = new Set<number>();
     planGroups.forEach((g) =>
       [...g.fin, ...g.pend].forEach((p) => {
@@ -646,7 +703,7 @@ export function SalesVisitBoard({
     );
     return { no, routes, markers, hideStops };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [planGroups, stopTimeOf]);
+  }, [planGroups, people, cancelledStopIds, stopTimeOf]);
   // หมุดรวมหลายงาน → เลือกงานที่จะดู
   const openPinGroup = (plans: Plan[]) => {
     if (plans.length === 1) return openPlanDetail(plans[0]);
@@ -668,9 +725,9 @@ export function SalesVisitBoard({
   const visits = useMemo(
     () =>
       shownPeople
-        .flatMap((p) => p.stops.map((s) => ({ ...s, person: p.name, color: colorOf[p.name] || p.color })))
+        .flatMap((p) => visibleStopsOf(p).map((s) => ({ ...s, person: p.name, color: colorOf[p.name] || p.color })))
         .sort((a, b) => (a.time || "99").localeCompare(b.time || "99")),
-    [shownPeople, colorOf],
+    [shownPeople, visibleStopsOf, colorOf],
   );
 
   const tests = (data?.tests ?? []).filter((t) => !focus || t.who === focus);
@@ -700,11 +757,11 @@ export function SalesVisitBoard({
     () =>
       JSON.stringify([
         visitOrder.markers.map((m) => [m.key, m.nos, m.plans.map(isDone)]),
-        shownPeople.map((p) => p.stops.map((s) => s.id)),
+        shownPeople.map((p) => visibleStopsOf(p).map((s) => s.id)),
         focus,
         colorOf, // เปลี่ยนสีเส้น/หมุด → ให้หมุดวาดใหม่ (Android)
       ]),
-    [visitOrder, shownPeople, focus, colorOf],
+    [visitOrder, shownPeople, visibleStopsOf, focus, colorOf],
   );
   // แผนที่ยังโหลดไม่เสร็จ (เช่น เพิ่งสลับไปดูคนอื่น / เครื่องช้า) → ภาพหมุดที่ถ่ายไว้จะว่าง จึงรอ onMapReady ก่อนค่อยเริ่มนับเวลาหยุดวาด
   const [mapReady, setMapReady] = useState(false);
@@ -865,7 +922,7 @@ export function SalesVisitBoard({
         {seesAll && people.length > 0 && (
           <View style={{ marginTop: 8 }}>
             <PersonPicker
-              people={people.map((p) => ({ name: p.name, count: p.stops.length, color: p.color }))}
+              people={people.map((p) => ({ name: p.name, count: visibleStopsOf(p).length, color: p.color }))}
               value={focus}
               onChange={setFocus}
               hint={mainTab === "map" ? "เลือกพนักงานเพื่อดูเส้นทาง" : "เลือกพนักงานเพื่อดูแผนงาน"}
@@ -957,16 +1014,16 @@ export function SalesVisitBoard({
           initialRegion={{ latitude: 13.3, longitude: 101.2, latitudeDelta: 9, longitudeDelta: 9 }}
         >
           {/* เส้นทางของคนที่เลือก (เรียงตามเวลาเช็คอิน) — มีเส้นโยงของหมุดงานแล้ว = ไม่วาดซ้อนอีกเส้น */}
-          {focusedPerson && focusedPerson.stops.length > 1 && !visitOrder.routes.some((r) => r.who === focusedPerson.name) && (
+          {focusedPerson && visibleStopsOf(focusedPerson).length > 1 && !visitOrder.routes.some((r) => r.who === focusedPerson.name) && (
             <Polyline
-              coordinates={focusedPerson.stops.map((s) => ({ latitude: s.lat, longitude: s.lng }))}
+              coordinates={visibleStopsOf(focusedPerson).map((s) => ({ latitude: s.lat, longitude: s.lng }))}
               strokeColor={colorOf[focusedPerson.name] || focusedPerson.color}
               strokeWidth={4}
             />
           )}
           {/* จุดเช็คอิน — ที่ตรงกับงานที่ปักหมุดไว้ ใช้หมุดของงานนั้นแสดงแทน (เลขลำดับการไปจริง) */}
           {shownPeople.map((p) =>
-            p.stops.map((s, i) => visitOrder.hideStops.has(s.id) ? null : (
+            visibleStopsOf(p).map((s, i) => visitOrder.hideStops.has(s.id) ? null : (
               <Marker
                 key={`s-${s.id}`}
                 coordinate={{ latitude: s.lat, longitude: s.lng }}
@@ -1030,7 +1087,7 @@ export function SalesVisitBoard({
           {visitOrder.routes.map((r) => (
             <Polyline key={`route-${r.who}`} coordinates={r.pts} strokeColor={colorOf[r.who] || "#4a6178"} strokeWidth={4} />
           ))}
-          {/* 📍 หมุดสถานที่ของงานในแผนวันนี้ — เลขลำดับการไป (1 2 3) · ที่เดียวกันรวมเป็นหมุดเดียว "1,2" · เรียบร้อยทุกงาน = พื้นเขียว */}
+          {/* 📍 หมุดสถานที่ของงานในแผนวันนี้ — แยกทุกงานแม้พิกัดใกล้กัน · เลขคือลำดับการไป · เรียบร้อย = พื้นเขียว */}
           {visitOrder.markers.map((m) => {
             const c = colorOf[m.who] || "#4a6178";
             const done = m.plans.every(isDone);

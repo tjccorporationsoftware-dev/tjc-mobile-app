@@ -158,8 +158,19 @@ export function ExpenseClaimTab({
     setLoading(true);
     try {
       const res = await axios.get(SV_API, { params: { action: "expense_list", user_id: userId, date, who } });
-      setRows(res.data?.status === "success" ? res.data.rows || [] : []);
-      setUsed(res.data?.status === "success" && res.data.used && !Array.isArray(res.data.used) ? res.data.used : {});
+      const claims: Claim[] = res.data?.status === "success" && Array.isArray(res.data.rows) ? res.data.rows : [];
+      // API รุ่นเก่าบางครั้งไม่ส่ง `used` กลับมา จึงสร้างรายการที่ถูกใช้แล้ว
+      // จากใบเบิกที่โหลดได้ด้วย เพื่อไม่ให้เลือกหน้างานเดิมซ้ำ
+      const claimedPlans = claims.reduce<Record<number, { id: number; no: number; who: string; date: string }>>((acc, claim) => {
+        (claim.plan_ids || []).forEach((planId) => {
+          const id = Number(planId);
+          if (id) acc[id] = { id: claim.id, no: Number(claim.no || claim.id), who: claim.who, date: claim.date };
+        });
+        return acc;
+      }, {});
+      const apiUsed = res.data?.status === "success" && res.data.used && !Array.isArray(res.data.used) ? res.data.used : {};
+      setRows(claims);
+      setUsed({ ...claimedPlans, ...apiUsed });
     } catch (e: any) {
       console.log("❌ expense_list:", e.response?.data || e.message);
     } finally {
@@ -645,7 +656,7 @@ export function ExpenseClaimTab({
                         )}
                         {!!lk && (
                           <Text style={[s.pickLock, on && { color: "#dc2626" }]} numberOfLines={2}>
-                            อยู่ในใบเบิก #{lk.no} ของ {lk.who} ({thDate(lk.date)}) แล้ว{on ? " · เอาติ๊กออกก่อนบันทึก" : ""}
+                            ทำรายการแล้ว · ใบเบิก #{lk.no} ของ {lk.who} ({thDate(lk.date)}){on ? " · เอาติ๊กออกก่อนบันทึก" : ""}
                           </Text>
                         )}
                       </View>
