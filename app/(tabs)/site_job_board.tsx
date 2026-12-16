@@ -212,6 +212,7 @@ interface Job {
   progress: Pct | null; // % จัด / % ขึ้น ของทั้งรอบ (เว็บ 25 พ.ย. 69)
   fm: string; // มีงานขนส่งหรือยัง: none ยังไม่มี · wait มีแล้วยังไม่มีรถ/คนขับ · อื่น ๆ = มีแล้ว (sjb_mark_transport)
   notice: Notice | null; // แพลน: หน้างานแจ้งจัดรอบไหนแล้ว (null = ยังไม่แจ้งจัด)
+  returns: { n: number; names: string[] }; // รอบนี้ต้องไปรับของคืน (sjb_round_returns · เว็บ 7 ธ.ค. 69) · แพลนอ่านจากการ์ดรอบที่แจ้งจัด
   // แพลนจัดส่ง (status = plan · round 0)
   planId: number;
   planAt: string;
@@ -231,7 +232,7 @@ interface Pct { total: number; packed: number; loaded: number; pack: number; loa
 interface Notice { round: number; linked: boolean; taken: boolean; by: string; atText: string; progress: Pct | null }
 interface Short { name: string; sub: boolean; actual: number; missing: number; unit: string }
 /** งานในป๊อปอัปหน้างานของรถคันนี้ (sjb_vehicle_day) */
-interface DayJob { id: number; time: string; site: string; project: number; name: string; customer: string; destination: string; desc: string; status: string; driver: string; isThis: boolean; other: boolean; notice: Notice | null }
+interface DayJob { id: number; day: string; date: string; time: string; site: string; project: number; name: string; customer: string; destination: string; desc: string; status: string; driver: string; isThis: boolean; other: boolean; notice: Notice | null }
 
 // จบงานแล้ว (ทั้งรอออกบิลและออกบิลแล้ว): ไม่นับเป็นงานค้าง ไม่มีรับงาน/ใบงาน
 const isDone = (job: Job) => job.status === 'done' || job.status === 'billed';
@@ -309,6 +310,7 @@ function mapJob(r: any): Job {
     progress: mapPct(r.progress),
     fm: str(r.fm),
     notice: mapNotice(r.notice),
+    returns: { n: num(r.returns?.n), names: Array.isArray(r.returns?.names) ? r.returns.names.map(str) : [] },
     planId: num(r.plan_id),
     planAt: str(r.plan_at),
     planText: str(r.plan_text),
@@ -1046,7 +1048,7 @@ function JobCard({ job, isNew, now, busy, run, timeOnly, onSheet, onGo, onReleas
  *   หัว = รถ (ทะเบียนตัวใหญ่ + เบอร์รถ/รถร่วม) + คนขับ ผู้ช่วย · ขวา = สถานะในตารางเดินรถ · เที่ยวหลายคัน = รถทุกคันเรียงในหัว
  *   ใต้เส้น = หัวข้อ/ค่า เรียงตายตัว: หน้างาน · ลูกค้า · ส่ง · ภารกิจ · ขึ้นของ · แจ้งจัด · ผู้แจ้ง · หมายเหตุ (ไม่มีค่า = ไม่แสดง)
  */
-function PlanCard({ job, items, isNew, now, timeOnly, onSheet, onGo, onVehicle, onFleet }: {
+function PlanCard({ job, items, isNew, now, timeOnly, onSheet, onGo, onVehicle, onFleet, onPickRound }: {
   job: Job;
   items: Job[];
   isNew: boolean;
@@ -1056,6 +1058,8 @@ function PlanCard({ job, items, isNew, now, timeOnly, onSheet, onGo, onVehicle, 
   onGo: () => void;
   onVehicle: (car: Car) => void;
   onFleet: () => void;
+  /** กดป้ายแจ้งจัดแล้ว = เลือกรอบอื่นของหน้างานเดียวกันให้งานขนส่งนี้ (สิทธิ์ btn_sic_cancel_job · ไม่มีสิทธิ์ = ไม่ส่ง) */
+  onPickRound?: () => void;
 }) {
   const multi = job.vehicles.length > 1;
   const age = ago(job.at, now);
@@ -1088,7 +1092,14 @@ function PlanCard({ job, items, isNew, now, timeOnly, onSheet, onGo, onVehicle, 
           )}
         </View>
         <View style={s.planSide}>
-          <NoticeTag notice={notice} />
+          {onPickRound ? (
+            <Press onPress={onPickRound} hitSlop={6} accessibilityRole="button" accessibilityLabel="เลือกรอบของหน้างานนี้ให้งานขนส่งนี้" style={s.pickWrap}>
+              <NoticeTag notice={notice} />
+              <Ionicons name="chevron-down" size={13} color={notice ? C.ok : C.bad} />
+            </Press>
+          ) : (
+            <NoticeTag notice={notice} />
+          )}
           <FmPill status={job.fmStatus} />
           {isNew && <NewBadge />}
         </View>
@@ -1170,6 +1181,15 @@ function PlanCard({ job, items, isNew, now, timeOnly, onSheet, onGo, onVehicle, 
             <Text style={[s.pText, { color: C.bad }]}>ยังไม่แจ้งจัดงาน</Text>
           )}
         </Row>
+        {/* ไปรับของคืนกับรถรอบที่แจ้งจัด (เว็บ 7 ธ.ค. 69) */}
+        {!!linked && linked.returns.n > 0 && (
+          <Row label="รับคืน">
+            <View style={{ gap: 2 }}>
+              <Text style={[s.pText, { color: C.warn, fontWeight: '700' }]}>ไปรับของคืน {linked.returns.n} รายการ</Text>
+              {linked.returns.names.length > 0 && <Text style={s.pSub}>{linked.returns.names.join(', ')}</Text>}
+            </View>
+          </Row>
+        )}
         <Row label="ผู้แจ้ง">
           <View style={s.pWho}>
             <Text style={[s.pText, { flexShrink: 1 }]}>{[job.by, atLabel(job, timeOnly)].filter(Boolean).join(' ') || '-'}</Text>
@@ -1430,6 +1450,13 @@ export default function SiteJobBoardScreen() {
   const [veh, setVeh] = useState<{ loading: boolean; error: string; date: string; driver: string; jobs: DayJob[] }>({ loading: false, error: '', date: '', driver: '', jobs: [] });
   const vehSeq = useRef(0);
   const lastVeh = useRef<{ job: Job; car: Car } | null>(null);
+  // เปลี่ยนรอบที่งานขนส่งเชื่อม (กดป้ายแจ้งจัดแล้วในการ์ดแพลน · เว็บ 26 พ.ย. 69)
+  const [canMove, setCanMove] = useState(false);
+  const [rpJob, setRpJob] = useState<Job | null>(null);
+  const [rp, setRp] = useState<{ loading: boolean; error: string; data: any }>({ loading: false, error: '', data: null });
+  const [rpBusy, setRpBusy] = useState(0);
+  const rpSeq = useRef(0);
+  const lastRp = useRef<Job | null>(null);
 
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fails = useRef(0);
@@ -1471,6 +1498,7 @@ export default function SiteJobBoardScreen() {
           // รอบที่เลือกไว้ไม่มีในรายการแล้ว (จบ/ยกเลิก) กลับไปทุกรอบ ไม่ค้างกรองรอบที่ไม่มี (เดิมรายการว่างและไม่มีปุ่มไหนถูกเลือก)
           setRound((cur) => (cur && !next.includes(cur) ? 0 : cur));
         }
+        setCanMove(!!res.can_move);
         if (typeof res.now === 'string') setClockOffset(toTime(res.now) - Date.now());
         if (Number(res.done_days) > 0) setDoneDays(Number(res.done_days));
         setLoadError(null);
@@ -1688,10 +1716,13 @@ export default function SiteJobBoardScreen() {
     setVehCar({ job, car });
     setVeh({ loading: true, error: '', date: job.planText.slice(0, 10), driver: car.driver, jobs: [] });
     try {
-      const res = await apiMobileGet(SJB_API_URL, 'vehicle_day', { user_id: user.id, job_id: car.planId });
+      // all=1: งานที่ยังไม่เสร็จทุกวันของรถคันนี้ + งานของวันส่งนี้ (เว็บ 2 ธ.ค. 69 "แสดงทั้งหมดของงานรถคันนี้")
+      const res = await apiMobileGet(SJB_API_URL, 'vehicle_day', { user_id: user.id, job_id: car.planId, all: 1 });
       if (seq !== vehSeq.current) return;
       const jobs: DayJob[] = (Array.isArray(res.jobs) ? res.jobs : []).map((x: any) => ({
         id: num(x?.id),
+        day: str(x?.day),
+        date: str(x?.date),
         time: str(x?.time),
         site: str(x?.site),
         project: num(x?.project),
@@ -1755,7 +1786,10 @@ export default function SiteJobBoardScreen() {
                   <Text style={s.shNoteText}>ไม่มีงานของรถคันนี้ในวันนี้</Text>
                 </View>
               ) : (
-                veh.jobs.map((x) => {
+                veh.jobs.map((x, i) => {
+                  // หลายวัน = หัววันคั่น (เว็บแบ่งหัววันเหมือนกัน)
+                  const manyDays = veh.jobs.some((y) => y.day !== veh.jobs[0].day);
+                  const dayHead = manyDays && (i === 0 || veh.jobs[i - 1].day !== x.day) ? x.date || x.day : '';
                   const st = FM_STATUS[x.status] ?? { text: x.status, color: C.soft, soft: C.track };
                   const closed = x.status === 'completed' || x.status === 'failed';
                   const info: [string, string][] = (
@@ -1767,7 +1801,9 @@ export default function SiteJobBoardScreen() {
                     ] as [string, string][]
                   ).filter(([, v]) => !!v);
                   return (
-                    <View key={x.id} style={[s.vehRow, x.isThis && s.vehRowThis, closed && { opacity: 0.6 }]} accessibilityLabel={(x.isThis ? 'งานนี้ ' : '') + (x.time || '') + ' ' + (x.site ? 'หน้างาน ' + x.site : 'ไม่ผูกหน้างาน')}>
+                    <View key={x.id} style={{ gap: 8 }}>
+                    {!!dayHead && <Text style={s.vehDay}>{dayHead}</Text>}
+                    <View style={[s.vehRow, x.isThis && s.vehRowThis, closed && { opacity: 0.6 }]} accessibilityLabel={(x.isThis ? 'งานนี้ ' : '') + (x.time || '') + ' ' + (x.site ? 'หน้างาน ' + x.site : 'ไม่ผูกหน้างาน')}>
                       <Text style={s.vehTime}>{x.time || 'ไม่ระบุ'}</Text>
                       <View style={{ flex: 1, gap: 4 }}>
                         {x.site ? (
@@ -1808,9 +1844,130 @@ export default function SiteJobBoardScreen() {
                         {x.isThis && <Text style={s.vehThis}>งานนี้</Text>}
                       </View>
                     </View>
+                    </View>
                   );
                 })
               )}
+            </ScrollView>
+          </>
+        )}
+      </BottomSheet>
+    );
+  }
+
+  // -------------------- เลือกรอบให้งานขนส่ง (การ์ดแพลน) --------------------
+
+  async function openRoundPick(job: Job) {
+    if (!user?.id || !job.planId) return;
+    const seq = ++rpSeq.current;
+    setRpJob(job);
+    setRp({ loading: true, error: '', data: null });
+    try {
+      const res = await apiMobileGet(SJB_API_URL, 'rounds', { user_id: user.id, job_id: job.planId });
+      if (seq === rpSeq.current) setRp({ loading: false, error: '', data: res });
+    } catch (e: any) {
+      if (seq === rpSeq.current) setRp({ loading: false, error: errorText(e, 'โหลดไม่สำเร็จ ลองใหม่อีกครั้ง'), data: null });
+    }
+  }
+
+  function moveRound(job: Job, round: number, cars: number) {
+    Alert.alert('ย้ายงานขนส่ง?', 'ย้ายงานขนส่งนี้' + (cars > 1 ? ' (รถ ' + cars + ' คัน)' : '') + ' ไปรอบ ' + round, [
+      { text: 'ไม่ใช่', style: 'cancel' },
+      {
+        text: 'ย้าย',
+        onPress: async () => {
+          if (!user?.id) return;
+          setRpBusy(round);
+          try {
+            await apiMobilePost(SJB_API_URL, 'move_round', { user_id: user.id, job_id: job.planId, round });
+            rpSeq.current++;
+            setRpJob(null);
+            load('refresh');
+          } catch (e: any) {
+            Alert.alert('เปลี่ยนรอบไม่สำเร็จ', errorText(e, 'ลองใหม่อีกครั้ง'));
+            openRoundPick(job);
+          } finally {
+            setRpBusy(0);
+          }
+        },
+      },
+    ]);
+  }
+
+  if (rpJob) lastRp.current = rpJob;
+
+  function renderRoundPick() {
+    const job = rpJob ?? lastRp.current;
+    const close = () => {
+      rpSeq.current++;
+      setRpJob(null);
+    };
+    const data = rp.data;
+    const list: any[] = data && Array.isArray(data.rounds) ? data.rounds : [];
+    return (
+      <BottomSheet visible={!!rpJob} onClose={close} height={Math.min(winH * 0.7, winH - insets.top - 12)} bottomInset={insets.bottom}>
+        {job && (
+          <>
+            <View style={s.shHead}>
+              <View style={{ flex: 1 }}>
+                <Text style={s.shKicker}>เลือกรอบให้งานขนส่งนี้</Text>
+                <Text style={s.vehSub}>หน้างาน {job.site} · {job.car.vehicle || job.car.plate || 'ยังไม่ระบุรถ'} · ส่ง {job.planText || '-'}</Text>
+              </View>
+              <Press onPress={close} style={s.closeBtn} hitSlop={8} accessibilityRole="button" accessibilityLabel="ปิด">
+                <Ionicons name="close" size={20} color={C.soft} />
+              </Press>
+            </View>
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 8, gap: 10 }}>
+              {rp.loading ? (
+                <View style={s.shNote}>
+                  <ActivityIndicator color={C.brand} />
+                  <Text style={s.shNoteText}>กำลังโหลด...</Text>
+                </View>
+              ) : rp.error ? (
+                <View style={s.shNote}>
+                  <Text style={[s.shNoteText, { color: C.bad }]}>{rp.error}</Text>
+                </View>
+              ) : !list.length ? (
+                <View style={s.shNote}>
+                  <Text style={s.shNoteText}>หน้างานนี้ยังไม่มีรอบที่แจ้งจัดงาน</Text>
+                </View>
+              ) : (
+                list.map((r) => {
+                  const round = num(r.round);
+                  const current = round === num(data.current);
+                  const why = current ? '' : r.locked ? 'คนขับยืนยันใบส่งแล้ว' : num(r.other) ? 'มีงานขนส่ง #' + num(r.other) + ' แล้ว' : '';
+                  const sent = !!r.locked || !!r.done || r.status === 'done' || r.status === 'billed';
+                  const stateText = sent ? 'ส่งไปแล้ว' : LINKED_TEXT[str(r.status)] ?? STATUS[str(r.status) as Status]?.label ?? '';
+                  const off = current || !!why || !data.can_move || rpBusy > 0;
+                  return (
+                    <Press
+                      key={round}
+                      onPress={() => moveRound(job, round, num(data.cars))}
+                      disabled={off}
+                      style={[s.vehRow, current && s.vehRowThis, !current && !!why && { opacity: 0.55 }]}
+                      accessibilityRole="button"
+                      accessibilityLabel={'รอบ ' + round + (current ? ' เชื่อมอยู่' : why ? ' ' + why : '')}
+                    >
+                      <View style={{ flex: 1, gap: 4 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <Text style={s.vehSite}>รอบ {round}</Text>
+                          {!!stateText && <Text style={[s.vehInfo, sent && { color: C.ok, fontWeight: '700' }]}>{stateText}</Text>}
+                          {!sent && <PctTag p={mapPct(r.progress)} />}
+                        </View>
+                        <Text style={s.vehInfo}>แจ้งจัด {[str(r.by), str(r.at_text)].filter(Boolean).join(' ')}</Text>
+                      </View>
+                      {current ? (
+                        <Text style={s.vehThis}>เชื่อมอยู่</Text>
+                      ) : why ? (
+                        <Text style={[s.vehInfo, { color: C.bad }]}>{why}</Text>
+                      ) : rpBusy === round ? (
+                        <ActivityIndicator color={C.brand} />
+                      ) : null}
+                    </Press>
+                  );
+                })
+              )}
+              {!!data && !data.can_move && <Text style={[s.vehInfo, { textAlign: 'center' }]}>ไม่มีสิทธิ์เปลี่ยนรอบของงานขนส่ง</Text>}
             </ScrollView>
           </>
         )}
@@ -2165,6 +2322,7 @@ export default function SiteJobBoardScreen() {
                       onGo={() => go(row.job)}
                       onVehicle={(car) => openVehicleDay(row.job, car)}
                       onFleet={openFleet}
+                      onPickRound={canMove && row.job.planId ? () => openRoundPick(row.job) : undefined}
                     />
                   ) : (
                     <JobCard
@@ -2187,6 +2345,7 @@ export default function SiteJobBoardScreen() {
 
       {renderSheet()}
       {renderVehicleDay()}
+      {renderRoundPick()}
       {renderSortSheet()}
     </SafeAreaView>
   );
@@ -2469,6 +2628,8 @@ const s = StyleSheet.create({
 
   // ป๊อปอัปหน้างานของรถคันนี้
   vehSub: { marginTop: 3, fontSize: 12, color: C.soft, fontWeight: '600' },
+  vehDay: { fontSize: 12.5, fontWeight: '800', color: C.soft, marginTop: 4 },
+  pickWrap: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   vehRow: { flexDirection: 'row', gap: 10, borderRadius: 14, borderWidth: 1, borderColor: C.lineSoft, backgroundColor: C.surface, padding: 10 },
   vehRowThis: { borderColor: STATUS.plan.color, backgroundColor: STATUS.plan.soft },
   vehTime: { width: 44, fontSize: 13, fontWeight: '900', color: C.ink, ...TABULAR },

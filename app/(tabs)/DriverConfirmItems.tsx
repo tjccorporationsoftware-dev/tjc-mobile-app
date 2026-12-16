@@ -108,6 +108,8 @@ type JobState = {
   moved_returns?: number; // ห้ามส่งไม่ได้นำกลับตอนปิด → ไปรับคืนกับใบรอบถัดไป (30 พ.ย. 69)
   // คนกดบันทึกส่ง / บันทึกแก้ไขล่าสุด (29 พ.ย. 69 · ชื่อจาก fullname ตอนบันทึก) · ใบที่บันทึกก่อนวันนี้ = ""
   saved_by?: string; saved_on?: string; edited_by?: string; edited_on?: string;
+  // ปิดจบเองเพราะอะไร (ddc_auto_reason · เว็บ 6 ธ.ค. 69): legacy = ข้อมูลเก่า · saved/old = คนขับบันทึกครบ · express = ขนส่ง Express ปิดตอนจบรอบ (14 ธ.ค. 69)
+  auto_kind?: string; auto_why?: string; auto_detail?: string[];
 };
 
 const PENDING = "กำลังจัดส่ง";
@@ -1628,7 +1630,18 @@ export default function DriverConfirmItems() {
                           <Text style={s.jobUndoText}>ยกเลิกปิดจบบิล</Text>
                         </TouchableOpacity>
                       </>
+                    ) : job.auto_closed && job.auto_why ? (
+                      // ปิดเอง + เพราะอะไร เหมือนหน้าเว็บ (driver_confirm_items.php)
+                      <>
+                        <Text style={s.jobBy}>
+                          <Text style={s.jobByStrong}>ปิดจบเอง</Text> · เพราะ{job.auto_why}
+                        </Text>
+                        {(job.auto_detail || []).map((line, i) => (
+                          <Text key={"ad" + i} style={s.muted}>{line}</Text>
+                        ))}
+                      </>
                     ) : job.auto_closed ? (
+                      // เซิร์ฟเวอร์รุ่นเก่า (ยังไม่ส่ง auto_why)
                       <Text style={s.jobBy}>
                         <Text style={s.jobByStrong}>บันทึกส่งครบแล้ว</Text>
                         {job.saved_by ? " โดย " + job.saved_by : ""} · ปิดจบเอง{(Number(job.jobs) || 0) > 0 ? " (งานในตารางงานขนส่งเสร็จแล้ว)" : ""}

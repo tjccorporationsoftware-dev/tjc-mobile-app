@@ -212,8 +212,12 @@ interface ReturnItem {
   id: number; item: number; name: string; unit: string; qty: number; reason: string; status: string; by: string; at: string;
   target_round: number; target_do: string; do: string; round: number; picked_qty: number; picked_by: string; picked_at: string;
   pin_do?: string; // ขึ้นรถไปกับใบนี้แล้วรายการถูกลบ (รับคืนในใบนี้ · เว็บ 21 พ.ย. 69)
+  pin_left?: boolean; // รถออกไปแล้วกับใบนั้น (คนขับนำกลับ ไม่มีปุ่ม)
   dismissed?: boolean; // ล้างออกจากกล่องรับของคืนแล้ว (ป้ายรับคืนแล้วในแถวยังนับ)
+  // คลังรับคืน (เว็บ 9–10 ธ.ค. 69 · แอป 14 ธ.ค. 69): คนขับรับแล้วรอคลังรับทราบ · คลังรับเอง = picked_by ลงท้าย (คลังรับคืน) + pick_note ใครนำมาส่ง
+  ack_wait?: boolean; ack_by?: string; ack_at?: string; pick_note?: string; refund_qty?: number;
 }
+type ReturnAction = 'return_request' | 'return_cancel' | 'return_pick' | 'return_dismiss' | 'return_pick_wh' | 'return_ack' | 'return_unpick_wh';
 interface ReturnsState { items: Record<string, number>; waiting: Record<string, number>; list: ReturnItem[]; target: { round: number; do: string } | null }
 const readReturns = (r: any): ReturnsState => ({
   items: r?.items && typeof r.items === 'object' ? r.items : {},
@@ -241,7 +245,7 @@ const readAcks = (list: any): Ack[] =>
   (Array.isArray(list) ? list : []).map((e: any) => [Number(e?.[0]) || 0, Number(e?.[1]) || 0, String(e?.[2] ?? ''), String(e?.[3] ?? ''), !!e?.[4]] as Ack);
 interface Company { name: string; short: string; logo: string; color: string; ink: string; stops: string[] }
 interface ProjectInfo { id: number; code: string; site: string; name: string; customer: string; stock_site: boolean; company: Company | null }
-interface Transport { drivers: string[]; cars: { plate: string; label: string }[]; users: string[] }
+interface Transport { drivers: string[]; cars: { plate: string; label: string }[]; users: string[]; express?: string[] }
 interface RoundCard {
   round: number;
   do: string;
@@ -266,6 +270,7 @@ interface RoundCard {
 
 interface TrBase {
   key: string;
+  noteHist: Record<string, string>; // หมายเหตุรอบที่ตัดแล้ว {รอบ: ข้อความ} (เว็บ 10–11 ธ.ค. 69 · กดแก้ = note_round_edit)
   load: string[];
   pack: string[];
   pendingDone: number;
@@ -310,6 +315,12 @@ interface Row extends TrBase {
   marks: any;
   skipReason: string;
   asGoods: boolean; // กดนับเป็นของเอง (ย้ายจากส่วนไม่นับเป็นของ · เว็บ 21 พ.ย. 69)
+  asGoodsFlag: number; // 1 นับเป็นของ / -1 ไม่นับเป็นของ (ตั้งเอง · เว็บ 11 ธ.ค. 69) / 0 ตามประเภท
+  // ไม่นับเป็นของแต่มีรายการย่อย (เว็บ 15 ธ.ค. 69 · API head_only): หัวข้อจาง ๆ ในตาราง ไม่นับ ไม่จัด/ขึ้นตัวเอง · จัด/ขึ้นที่รายการย่อย
+  headOnly: boolean;
+  // เอาติ๊ก 80% ออก = เลือกสาเหตุ (เว็บ 11 ธ.ค. 69 · แอป 14 ธ.ค. 69) · p80Off = ที่เลือกยังไม่บันทึก · p80OffSaved = ที่บันทึกแล้ว (agency/other)
+  p80Off: { reason: string; note: string } | null;
+  p80OffSaved: string;
   namesDiffer: boolean;
   multiUnit: boolean;
   hint: string;
@@ -321,6 +332,8 @@ interface Row extends TrBase {
   packRound: number;
   p80: boolean;
   p80Saved: boolean;
+  // ติ๊กครบ (ขึ้น/จัด) ที่หลุดเพราะเอา 80% ออก ยังไม่บันทึก (เว็บ data-p80-done / data-p80-pack · 14 ธ.ค. 69) · ติ๊ก 80% คืน = กลับมาครบ
+  p80Keep?: { done: number; pack: number };
   noteSaved: string;
   subs: Sub[];
   no: string; // ลำดับใน ปร. (30 พ.ย. 69 เหมือนเว็บ paintNumbers) · รายการย่อย = no.ลำดับใต้รายการหลัก
@@ -385,6 +398,16 @@ const remainFor = (target: number, full: number, others: number) => {
 const memberDone = (old: number, next: number, saved: number) => (next > 0 ? (old > 0 && old < next ? old : next) : old === saved ? 0 : old);
 const fmt = (n: number | string) => Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
 const str = (v: any) => (v === null || v === undefined ? '' : String(v));
+/** หมายเหตุรอบก่อน {รอบ: ข้อความ} (page note_hist / sync nh) */
+const readHist = (v: any): Record<string, string> => {
+  const out: Record<string, string> = {};
+  if (v && typeof v === 'object') Object.keys(v).forEach((k) => { const t = String(v[k] ?? '').trim(); if (t) out[k] = t; });
+  return out;
+};
+const P80_OFF_TEXT: Record<string, string> = { agency: 'หน่วยงานขอเพิ่ม', other: 'อื่นๆ' };
+const P80_OFF_SHORT: Record<string, string> = { agency: 'ขอเพิ่ม', other: 'อื่นๆ' };
+/** คลังรับคืนเอง (เซล/ช่างขนมาส่ง) · ไม่ผูกใบส่ง */
+const isWhPick = (r: { status: string; picked_by: string }) => r.status === 'picked' && /\(คลังรับคืน\)$/.test(r.picked_by || '');
 const num = (v: any) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 // กติกาเดียวกับ sic_name_key() ใน includes/site_item_check_lib.php
 const keyOf = (s: string) => s.trim().toLowerCase().replace(/[×＊*]/g, 'x').replace(/\s+/g, '');
@@ -433,14 +456,26 @@ const hueOf = (name: string) => Array.from(name).reduce((hash, ch) => (hash * 31
 const avatarColor = (name: string) => `hsl(${hueOf(name)}, 55%, 45%)`;
 
 /** รถคันที่ 2 ขึ้นไปในหัวรอบ (เหมือน extraCars() ของเว็บ · sic_extra_vehicles_json) */
-interface ExtraCar { transport: 'internal' | 'external'; driver: string; helper: string; vehicle: string }
+/**
+ * การขนส่ง: internal = รถบริษัท · external = รถนอก · express = ขนส่ง Express (เลือกบริษัท · เว็บ 14 ธ.ค. 69)
+ * express เก็บชื่อบริษัทในช่อง driver ไม่มีคนรถ/ทะเบียน · ตรงกับ sic_transport_norm / sic_transport_label ของเว็บ
+ */
+type TransportKind = 'internal' | 'external' | 'express';
+const transportNorm = (t: any): TransportKind => (t === 'external' || t === 'express' ? t : 'internal');
+const transportLabel = (t: string) => (t === 'express' ? 'ขนส่ง Express' : t === 'external' ? 'รถนอก' : 'รถบริษัท');
+interface ExtraCar { transport: TransportKind; driver: string; helper: string; vehicle: string }
 const readExtra = (raw: string): ExtraCar[] => {
   try {
     const list = JSON.parse(raw || '[]');
     return Array.isArray(list)
       ? list.map((c: any) => {
-          const external = c?.transport === 'external';
-          return { transport: external ? 'external' : 'internal', driver: str(c?.driver).trim(), helper: external ? '' : str(c?.helper).trim(), vehicle: str(c?.vehicle).trim() } as ExtraCar;
+          const transport = transportNorm(c?.transport);
+          return {
+            transport,
+            driver: str(c?.driver).trim(),
+            helper: transport !== 'internal' ? '' : str(c?.helper).trim(),
+            vehicle: transport === 'express' ? '' : str(c?.vehicle).trim(),
+          } as ExtraCar;
         })
       : [];
   } catch {
@@ -454,17 +489,17 @@ const normExtra = (raw: string) => {
 };
 /** รถทุกคันของหัวรอบ (คันที่ 1 = หัวรอบ) */
 const headCars = (head: Head): ExtraCar[] => [
-  { transport: head.transport === 'external' ? 'external' : 'internal', driver: head.driver, helper: head.helper, vehicle: head.vehicle },
+  { transport: transportNorm(head.transport), driver: head.driver, helper: head.helper, vehicle: head.vehicle },
   ...readExtra(head.extra_vehicles),
 ];
 /**
  * ชื่อเรียกรถในตัวเลือกคัน (เหมือน carNick ของเว็บ · "คันที่ 1 มัส คันที่ 2 แม็ค"): รถบริษัท = ชื่อเล่นในวงเล็บของชื่อคนขับ
- * ไม่มีวงเล็บ = ชื่อหลังคำนำหน้า · รถนอก = ชื่อขนส่ง (ยาวตัด) · ไม่มีคนขับ = ว่าง
+ * ไม่มีวงเล็บ = ชื่อหลังคำนำหน้า · รถนอก / ขนส่ง Express = ชื่อขนส่ง/บริษัท (ยาวตัด) · ไม่มีคนขับ = ว่าง
  */
 const carNick = (car: ExtraCar) => {
   const driver = (car.driver || '').trim();
   if (!driver) return '';
-  if (car.transport !== 'external') {
+  if (car.transport === 'internal') {
     const nick = driver.match(/\(([^()]+)\)\s*$/);
     if (nick) return nick[1].trim();
     const plain = driver.replace(/^(นาย|นางสาว|นาง|น\.ส\.|ด\.ช\.)\s*/, '').split(/\s+/)[0];
@@ -499,16 +534,18 @@ function readHead(raw: any): Head {
   HEAD_KEYS.forEach((key) => {
     head[key] = str(src[key]).trim();
   });
-  if (head.transport !== 'external') head.transport = 'internal';
+  head.transport = transportNorm(head.transport);
   // วันเวลาเทียบกันแค่ระดับนาที (ฐานเก็บวินาที ช่องกรอกไม่มี)
   head.deliver_at = head.deliver_at.replace('T', ' ').slice(0, 16);
   head.load_at = head.load_at.slice(0, 10);
-  if (head.transport === 'external') head.helper = '';
+  if (head.transport !== 'internal') head.helper = '';
+  if (head.transport === 'express') head.vehicle = '';
   head.extra_vehicles = normExtra(head.extra_vehicles);
   return head;
 }
 // เงื่อนไขเดียวกับ sic_header_missing() ใน includes/site_item_check_delivery.php
 function headMissingOne(car: { transport: string; driver: string; vehicle: string }) {
+  if (car.transport === 'express') return car.driver === '' ? 'ยังไม่เลือกบริษัทขนส่ง Express' : '';
   if (car.transport === 'external') return car.driver === '' ? 'ยังไม่ระบุชื่อคนขับหรือขนส่ง' : '';
   return car.driver === '' || car.vehicle === '' ? 'ยังไม่ระบุคนขับหรือทะเบียนรถ' : '';
 }
@@ -529,7 +566,8 @@ function headSummary(head: Head) {
 }
 function headSummaryOne(head: Head) {
   if (head.transport === 'internal' && !head.driver && !head.vehicle && !head.helper) return 'ยังไม่ระบุคนขับและรถ';
-  if (head.transport === 'external') return ['รถนอก/ขนส่ง', head.driver || 'ยังไม่ระบุ'].concat(head.vehicle ? ['ทะเบียน ' + head.vehicle] : []).join(' · ');
+  if (head.transport === 'express') return ['ขนส่ง Express', head.driver || 'ยังไม่เลือกบริษัท'].join(' · ');
+  if (head.transport === 'external') return ['รถนอก', head.driver || 'ยังไม่ระบุ'].concat(head.vehicle ? ['ทะเบียน ' + head.vehicle] : []).join(' · ');
   return ['รถบริษัท', 'คนขับ ' + (head.driver || '-')].concat(head.helper ? ['คนรถ ' + head.helper] : [], ['ทะเบียน ' + (head.vehicle || '-')]).join(' · ');
 }
 function headMeta(head: Head) {
@@ -711,6 +749,7 @@ class Board {
   disposed = false;
   reloadAsked = false;
   canEditRound = false; // สิทธิ์ปุ่มแก้ไขรอบ (btn_sic_edit_round จาก API)
+  canReturnWh = false; // สิทธิ์คลังรับคืน/รับทราบ/ยกเลิกรับ (btn_sic_return_wh · 14 ธ.ค. 69)
   editRound = 0; // รอบที่กดแก้ไขอยู่ (0 = แสดงรอบล่าสุดที่แจ้งจัดงาน)
   returns: ReturnsState = readReturns(null); // รับของคืนจากหน้างาน (page / sync / ผลปุ่ม)
   gone: GoneRow[] = []; // แถวลบรายการแล้ว (page.gone · กดรับทราบ = gone_clear)
@@ -726,6 +765,8 @@ class Board {
   load(page: any) {
     this.me = str(page.me);
     this.canEditRound = !!page.can_edit_round;
+    this.canReturnWh = !!page.can_return_wh;
+    const p80OffMap = page.p80_off && typeof page.p80_off === 'object' ? page.p80_off : {};
     this.editRound = 0;
     this.project = page.project;
     this.extraPending = num(page.extra_pending);
@@ -816,6 +857,13 @@ class Board {
           marks: l.marks || {},
           skipReason: str(l.skip_reason),
           asGoods: !!l.as_goods,
+          // เซิร์ฟเวอร์เก่าไม่มี as_goods_flag = ใช้ as_goods (true = 1)
+          asGoodsFlag: l.as_goods_flag !== undefined ? num(l.as_goods_flag) : l.as_goods ? 1 : 0,
+          headOnly: !!l.head_only,
+          p80Off: null,
+          // บรรทัดรวม = รายการแรกที่มีสาเหตุ (เหมือนเว็บ)
+          p80OffSaved: str((((l.ids || []) as any[]).map((id) => p80OffMap[String(id)]).find(Boolean) || {}).reason),
+          noteHist: readHist(l.note_hist),
           namesDiffer: !!l.names_differ,
           multiUnit: !!l.multi_unit,
           hint: str(l.hint),
@@ -901,6 +949,7 @@ class Board {
       saved,
       doneText: str(s.done_text),
       marks: s.marks || {},
+      noteHist: readHist(s.note_hist),
       po: Array.isArray(s.po) ? s.po : [],
       cost: s.cost && typeof s.cost === 'object'
         ? { own: s.cost.own === null || s.cost.own === undefined ? null : num(s.cost.own), cost: num(s.cost.cost), src: str(s.cost.src), src_text: str(s.cost.src_text) }
@@ -973,8 +1022,11 @@ class Board {
     return this.allTrs().some((tr) => Number(savedLoadOf(tr, round - 1)) > 0);
   }
   /** ยืนยันจบรอบ (action finish_round · sic_finish_round) จบแล้วหน้าแจ้งจัดงานไม่แสดงรอบนี้ */
-  async finishRound(round: number) {
+  async finishRound(round: number): Promise<number> {
     const data = await this.hooks.api('finish_round', { round: String(round) });
+    // ขนส่ง Express: เซิร์ฟเวอร์ปิดใบส่งของคันนั้นเป็นส่งสำเร็จ (sic_express_close_round) = รอบล็อก ผู้เรียกโหลดหน้าใหม่
+    const expressClosed = Number(data.express_closed) || 0;
+    if (expressClosed > 0) return expressClosed;
     const card = this.rounds[round];
     card.done = true;
     card.doneText = str(data.text);
@@ -982,6 +1034,7 @@ class Board {
     this.touchAll();
     this.ctx++;
     this.emit();
+    return 0;
   }
 
   // ---------- ค่าที่กรอกเทียบค่าที่บันทึกแล้ว ----------
@@ -1001,6 +1054,11 @@ class Board {
   }
   p80Changed(row: Row) {
     return row.p80 !== row.p80Saved;
+  }
+  /** ติ๊กครบที่หลุดเพราะเอา 80% ออก (ยังไม่ติ๊กรอบอื่นแทน) → บันทึกส่งค่าเดิม (เว็บ p80Reopened) */
+  p80Reopened(row: Row, box: 'done' | 'pack') {
+    const keep = row.p80Keep ? row.p80Keep[box] : 0;
+    return !row.p80 && keep > 0 && (box === 'done' ? row.pendingDone : row.pendingPack) === 0;
   }
   noteChanged(row: Row) {
     return row.note.trim() !== row.noteSaved;
@@ -1155,7 +1213,7 @@ class Board {
       .filter((g) => g.sec !== 'skip')
       .forEach((g) =>
         g.rows.forEach((row) => {
-          count(row, this.targetQty(row));
+          if (!row.headOnly) count(row, this.targetQty(row)); // หัวข้อไม่นับเป็นของ: นับแค่รายการย่อย
           row.subs.filter((s) => !s.deleted).forEach((s) => count(s, Number(this.subValues(s).qty) || 0));
         })
       );
@@ -1345,8 +1403,8 @@ class Board {
         });
       });
     });
-    const doneChanged = !packOnly && row.pendingDone !== row.doneRound;
-    const packDoneChanged = row.pendingPack !== row.packRound;
+    const doneChanged = !packOnly && row.pendingDone !== row.doneRound && !this.p80Reopened(row, 'done');
+    const packDoneChanged = row.pendingPack !== row.packRound && !this.p80Reopened(row, 'pack');
     members.forEach((m) => {
       // ติ๊กครบในรอบที่ล็อกแล้วแก้ไม่ได้ รายการนั้นคงค่าเดิม
       // รายการที่ครบไปแล้วในรอบก่อนคงรอบเดิม (ไม่นับเป็นการแก้รอบเก่า) · เหมือน memberDone ใน js/site_item_check.js
@@ -1481,11 +1539,33 @@ class Board {
     return round2(this.returns.list.filter((r) => r.status === 'picked' && row.ids.includes(num(r.item))).reduce((sum, r) => sum + num(r.picked_qty), 0));
   }
   /** กดรับของคืน / ยกเลิก: เซิร์ฟเวอร์คิดจำนวนใหม่เอง คืนข้อมูลรับคืนชุดใหม่ */
-  async returnAction(action: 'return_request' | 'return_cancel' | 'return_pick' | 'return_dismiss', fields: Record<string, string>) {
-    const data = await this.hooks.api(action, fields);
-    this.returns = readReturns(data.returns);
-    this.ctx++;
+  async returnAction(action: ReturnAction, fields: Record<string, string>) {
+    try {
+      const data = await this.hooks.api(action, fields);
+      this.returns = readReturns(data.returns);
+      return data;
+    } catch (err: any) {
+      if (err?.data?.returns) this.returns = readReturns(err.data.returns); // มีคนกดไปก่อน = ได้รายการล่าสุด
+      throw err;
+    } finally {
+      this.ctx++;
+      this.emit();
+    }
+  }
+  /** แก้หมายเหตุรอบที่ตัดแล้ว (note_round_edit · บันทึกทันที) · ว่าง = ลบหมายเหตุรอบนั้น */
+  async noteRoundEdit(tr: Tr, round: number, text: string) {
+    const fields: Record<string, string> = { note_round: String(round), text };
+    if (tr.isSub) fields.sub = String(tr.id);
+    else fields.ids = tr.ids.join(',');
+    const data = await this.hooks.api('note_round_edit', fields);
+    const saved = str(data.text);
+    const hist = { ...tr.noteHist };
+    if (saved) hist[String(round)] = saved;
+    else delete hist[String(round)];
+    tr.noteHist = hist;
+    this.touch(tr);
     this.emit();
+    return saved;
   }
 
   /**
@@ -1550,8 +1630,25 @@ class Board {
       if (changed) this.touch(tr);
     });
   }
-  setP80(row: Row, on: boolean) {
+  setP80(row: Row, on: boolean, off: { reason: string; note: string } | null = null) {
     row.p80 = on;
+    row.p80Off = on || !row.p80Saved ? null : off; // สาเหตุเฉพาะตอนเอาออกจากที่บันทึกว่าติ๊ก
+    // เอา 80% ออกจากแถวที่ติ๊กขึ้นครบ/จัดครบไว้ แล้วยอดไม่ถึงจำนวนเต็ม = กลับมาค้าง ติ๊กรอบอื่นได้ (เว็บ reopenByP80 · ผู้ใช้แจ้ง 14 ธ.ค. 69
+    // "ในแอปติ๊ก 80% ออก ทำไมติ๊กจัดขึ้นไม่ได้") · ติ๊ก 80% คืนก่อนบันทึก = ครบตามเดิม · บันทึกส่งติ๊กครบค่าเดิม เซิร์ฟเวอร์ล้างเอง (sic_p80_reopen)
+    const keep = row.p80Keep || { done: 0, pack: 0 };
+    const target = this.targetQty(row);
+    const packSum = ROUNDS.reduce((t, r) => t + packOf(row, r), 0) - backQty(row);
+    ([['done', 'pendingDone', sentQty(row)], ['pack', 'pendingPack', packSum]] as const).forEach(([box, attr, sum]) => {
+      const now = row[attr];
+      if (!on && now > 0 && sum < target - 0.005) {
+        keep[box] = now;
+        row[attr] = 0;
+      } else if (on && now === 0 && keep[box] > 0) {
+        row[attr] = keep[box];
+        keep[box] = 0;
+      }
+    });
+    row.p80Keep = keep.done || keep.pack ? keep : undefined;
     this.touch(row);
     this.emit();
   }
@@ -2103,6 +2200,11 @@ class Board {
         m.pk.every((v, k) => Math.abs(v - old.pk[k]) < 0.005);
       if (same) return [];
       const entry: any = { id: m.id, done: m.done, pd: m.pd, p80: m.p80, stock: m.stock, base: { done: old.done, pd: old.pd, p80: old.p80, stock: old.stock } };
+      // เอาติ๊ก 80% ออก: สาเหตุที่เลือก (เว็บ memberEntries · includes/site_item_check_p80_off.php)
+      if (old.p80 === 1 && m.p80 === 0 && row.p80Off) {
+        entry.p80_off = row.p80Off.reason;
+        entry.p80_note = row.p80Off.note;
+      }
       ROUNDS.forEach((round) => {
         entry['r' + round] = qtyText(m.r[round - 1]);
         entry.base['r' + round] = qtyText(old.r[round - 1]);
@@ -2298,7 +2400,9 @@ class Board {
       });
       if (this.rowChanged(row)) {
         changes.rows.push(...this.memberEntries(row));
-        if (this.p80Changed(row)) parts.push(row.p80 ? 'ติ๊ก 80%: จำนวน ' + fmt(row.qty) + ' → ' + fmt(this.targetQty(row)) : 'ยกเลิก 80%: จำนวนกลับเป็น ' + fmt(row.qty));
+        if (this.p80Changed(row))
+          parts.push(row.p80 ? 'ติ๊ก 80%: จำนวน ' + fmt(row.qty) + ' → ' + fmt(this.targetQty(row))
+            : 'ยกเลิก 80%' + (row.p80Off ? ' (' + P80_OFF_TEXT[row.p80Off.reason] + (row.p80Off.note ? ': ' + row.p80Off.note : '') + ')' : '') + ': จำนวนกลับเป็น ' + fmt(row.qty) + (this.p80Reopened(row, 'done') ? ' (กลับมาค้าง ' + fmt(Math.max(round2(row.qty - sentQty(row)), 0)) + ')' : ''));
         ROUNDS.forEach((round) => {
           ([['pack', 'จัด'], ['load', 'ขึ้น']] as const).forEach(([box, word]) => {
             const value = normQty(row[box][round - 1]);
@@ -2488,7 +2592,12 @@ class Board {
       if (!done) row.doneText = '';
       else if (doneState) row.doneText = str(doneState.done_text);
       row.p80 = members.some((m) => m.p80 === 1);
+      // สาเหตุที่เพิ่งบันทึก = ป้ายใต้ช่อง 80% · ติ๊กคืน = ไม่มีสาเหตุ
+      if (row.p80) row.p80OffSaved = '';
+      else if (row.p80Saved && row.p80Off) row.p80OffSaved = row.p80Off.reason;
+      row.p80Off = null;
       row.p80Saved = row.p80;
+      row.p80Keep = undefined;
       this.touch(row);
     });
     (data.notes || []).forEach((saved: any) => {
@@ -2622,6 +2731,8 @@ class Board {
       row.pendingDone = row.doneRound;
       row.pendingPack = row.packRound;
       row.p80 = row.p80Saved;
+      row.p80Off = null;
+      row.p80Keep = undefined;
       row.note = row.noteSaved;
       row.nameInput = row.nameSaved;
       row.memEdits = {};
@@ -2867,13 +2978,24 @@ class Board {
     const lines = data.lines || {};
     const subs = data.subs || {};
     let count = 0;
+    // หมายเหตุรอบก่อน (nh) อัปเดตตามคนอื่นแก้ · ไม่นับเป็นรายการที่เปลี่ยน
+    const syncHist = (tr: Tr, nh: any) => {
+      if (nh === undefined) return;
+      const hist = readHist(nh);
+      if (!sameJson(hist, tr.noteHist)) {
+        tr.noteHist = hist;
+        this.touch(tr);
+      }
+    };
     this.rows.forEach((row) => {
       const line = lines[String(row.id)];
       if (line && this.syncLine(row, line)) count++;
+      if (line) syncHist(row, line.nh);
     });
     this.subRows().forEach((sub) => {
       const s = sub.id ? subs[String(sub.id)] : null;
       if (s && this.syncSub(sub, s)) count++;
+      if (s) syncHist(sub, s.nh);
     });
     const roundsChanged = this.syncRounds(data.rounds || {});
     this.live = data.live && typeof data.live === 'object' ? data.live : {};
@@ -2967,7 +3089,8 @@ class Board {
     const rows = this.groups.filter((g) => g.sec === 'goods').flatMap((g) => g.rows);
     const extraRows = this.groups.filter((g) => g.sec === 'extra').flatMap((g) => g.rows);
     // รายการที่นับ: รายการหลัก + ย่อยที่ใส่จำนวน (นับรวมกัน)
-    const items: Tr[] = (rows as Tr[]).concat(rows.flatMap(countedSubs));
+    const own = (list: Row[]) => list.filter((r) => !r.headOnly) as Tr[]; // หัวข้อไม่นับเป็นของ นับแค่รายการย่อย
+    const items: Tr[] = own(rows).concat(rows.flatMap(countedSubs));
     const done = items.filter((tr) => doneAt(tr) > 0).length;
     return {
       todo: items.length - done,
@@ -2976,11 +3099,11 @@ class Board {
       pct: items.length ? (done / items.length) * 100 : 0,
       perRound: ROUNDS.map((round) => items.filter((tr) => doneAt(tr) === round).length),
       // แท็บเกิน: รายการ/ย่อยที่เกิน (ใน ปร. + นอก ปร.) + แถวลบรายการแล้ว · แท็บค้างนับแถวลบรายการแล้วด้วย (ยังต้องกดรับทราบ)
-      over: (rows.concat(extraRows) as Tr[]).concat(rows.concat(extraRows).flatMap(countedSubs)).filter(isOver).length + this.gone.length,
+      over: own(rows.concat(extraRows)).concat(rows.concat(extraRows).flatMap(countedSubs)).filter(isOver).length + this.gone.length,
       todoTab: items.length - done + this.gone.length,
       // แท็บจัด: ใน ปร. + นอก ปร. + รายการย่อย (ไม่รวมไม่นับเป็นของ · เหมือน packItems ของเว็บ)
-      packed: (rows.concat(extraRows) as Tr[]).concat(rows.concat(extraRows).flatMap(countedSubs)).filter((tr) => packWaiting(tr, packRound)).length,
-      packNone: (rows.concat(extraRows) as Tr[]).concat(rows.concat(extraRows).flatMap(countedSubs)).filter(packNone).length,
+      packed: own(rows.concat(extraRows)).concat(rows.concat(extraRows).flatMap(countedSubs)).filter((tr) => packWaiting(tr, packRound)).length,
+      packNone: own(rows.concat(extraRows)).concat(rows.concat(extraRows).flatMap(countedSubs)).filter(packNone).length,
       extraDone: extraRows.filter(isDone).length,
       extraAll: extraRows.length,
       skipAll: this.groups.filter((g) => g.sec === 'skip').reduce((t, g) => t + g.rows.length, 0),
@@ -2993,7 +3116,7 @@ class Board {
   roundOptions(tab: TabKey, packView: PackView, pick: RoundPick): { value: string; label: string }[] {
     const rows = this.groups.filter((g) => g.sec === 'goods').flatMap((g) => g.rows);
     const extraRows = this.groups.filter((g) => g.sec === 'extra').flatMap((g) => g.rows);
-    const itemsOf = (list: Row[]): Tr[] => (list as Tr[]).concat(list.flatMap(countedSubs));
+    const itemsOf = (list: Row[]): Tr[] => (list.filter((r) => !r.headOnly) as Tr[]).concat(list.flatMap(countedSubs));
     const inTab = (tr: Tr) => (tab === 'packed' ? packHit(tr, packView, 0) : tab === 'all' || (tab === 'over' ? isOver(tr) : (tab === 'done') === doneAt(tr) > 0));
     const inRound = (tr: Tr, round: number) =>
       tab === 'packed' ? (packView === 'none' ? pick === round && packNone(tr) : packWaiting(tr, round)) : inTab(tr) && (tab === 'done' ? doneAt(tr) === round : this.inRound(tr, round));
@@ -3023,7 +3146,7 @@ class Board {
       .filter((g) => g.sec !== 'skip')
       .forEach((g) =>
         g.rows.forEach((row) => {
-          const main = ok(row);
+          const main = !row.headOnly && ok(row);
           if (main) lines.push({ tr: row, sec: g.sec, isSub: false, parentName: '' });
           row.subs.filter((x) => !this.isNewSub(x) && ok(x)).forEach((x) => lines.push({ tr: x, sec: g.sec, isSub: true, parentName: main ? '' : row.name }));
         })
@@ -3107,7 +3230,7 @@ class Board {
       .filter((g) => g.sec !== 'skip')
       .forEach((g) =>
         g.rows.forEach((row) => {
-          const main = this.sheetLine(row, this.targetQty(row));
+          const main = row.headOnly ? null : this.sheetLine(row, this.targetQty(row)); // หัวข้อไม่นับเป็นของ ไม่อยู่ในใบเช็ค
           if (main !== null) lines.push({ tr: row, left: main, sec: g.sec, isSub: false, parentName: '' });
           row.subs.filter((s) => !s.deleted).forEach((s) => {
             const left = this.sheetLine(s, Number(this.subValues(s).qty) || 0);
@@ -3326,8 +3449,10 @@ interface CardActions {
   reveal: () => void;
   /** รับของคืน: บรรทัดที่ส่งเกิน (ไปขึ้นในใบส่งรอบถัดไป) */
   returnReq: (row: Row) => void;
-  /** นับเป็นของ (on) / ไม่นับ: ย้ายบรรทัดระหว่างส่วนไม่นับเป็นของกับตารางรายการ แล้วโหลดหน้าใหม่ */
-  asGoods: (row: Row, on: boolean) => void;
+  /** นับเป็นของ (1) / กลับตามประเภท (0) / ไม่นับเป็นของ (-1 · เว็บ 11 ธ.ค. 69): ย้ายบรรทัดแล้วโหลดหน้าใหม่ */
+  asGoods: (row: Row, flag: number) => void;
+  /** กดหมายเหตุ "รอบ N: ..." ใต้ช่องหมายเหตุ = แก้หมายเหตุรอบนั้น */
+  noteRound: (tr: Tr, round: number) => void;
   /** รอบหลายคัน: เลือกคันที่ขนแถวนี้ */
   carPick: (tr: Tr, round: number) => void;
 }
@@ -3336,14 +3461,41 @@ interface CardActions {
 function returnMeta(r: ReturnItem) {
   if (r.status === 'found')
     return r.pin_do ? 'ขึ้นรถไปแล้วกับใบ ' + r.pin_do + ' · กดรับของคืนให้คนขับยืนยันรับกลับในใบนี้' : 'ส่งถึงหน้างานแล้ว กดรับของคืนเพื่อให้รอบถัดไปรับกลับ';
-  if (r.status === 'waiting' && r.pin_do) return 'ขึ้นรถไปแล้วกับใบ ' + r.pin_do + ' · ห้ามส่ง คนขับต้องนำกลับ';
+  if (r.status === 'waiting' && r.pin_do)
+    return r.pin_left ? 'รถออกไปแล้วกับใบ ' + r.pin_do + ' · ห้ามส่ง คนขับต้องนำกลับ' : 'อยู่บนรถใบ ' + r.pin_do + ' รถยังไม่ออก · เอาของลงแล้วกดรับคืนแทนจัดส่ง';
   if (r.status === 'waiting')
     return (r.target_round ? 'ขึ้นในใบส่งรอบ ' + r.target_round + ' (' + r.target_do + ')' : 'รอรอบถัดไป (ยังไม่มีใบส่ง)') + (r.by ? ' · แจ้งโดย ' + r.by + ' ' + thaiDateTime(r.at) : '');
-  return 'คนขับรับคืนแล้ว รอบ ' + r.round + (r.do ? ' (' + r.do + ')' : '') + ' · ' + r.picked_by + ' ' + thaiDateTime(r.picked_at) + (returnShort(r) ? ' · รับไม่ครบ ที่เหลือรอรอบถัดไป' : '');
+  if (isWhPick(r))
+    return 'คลังรับคืนแล้ว · กดโดย ' + r.picked_by.replace(/\s*\(คลังรับคืน\)$/, '') + ' ' + thaiDateTime(r.picked_at) + (returnShort(r) ? ' · รับไม่ครบ ที่เหลือรอรอบถัดไป' : '');
+  return (/\(กดแทนจัดส่ง\)$/.test(r.picked_by || '') ? 'รับคืนแทนจัดส่งแล้ว' : 'คนขับรับคืนแล้ว') + ' รอบ ' + r.round + (r.do ? ' (' + r.do + ')' : '') + ' · ' + r.picked_by + ' ' + thaiDateTime(r.picked_at)
+    + (returnShort(r) ? ' · รับไม่ครบ ที่เหลือรอรอบถัดไป' : '')
+    + (r.ack_wait ? ' · ของยังไม่เข้าคลัง รอคลังรับทราบ'
+      : r.ack_by && r.ack_by !== 'ข้อมูลเดิม' && !/\(กดแทนจัดส่ง\)$/.test(r.picked_by || '') ? ' · คลังรับทราบ ' + r.ack_by + ' ' + thaiDateTime(r.ack_at || '') : '');
 }
 /** รับคืนไม่ครบ (คนขับรับได้น้อยกว่าที่แจ้ง ที่เหลือรอรอบถัดไป) */
 const returnShort = (r: ReturnItem) => r.status === 'picked' && num(r.picked_qty) < num(r.qty) - 0.005;
+/** หมายเหตุรอบที่ตัดแล้ว ใต้ช่องหมายเหตุ (เว็บ paintNoteHist) · แตะ = แก้หมายเหตุรอบนั้น (บันทึกทันที) */
+function NoteHist({ tr, act }: { tr: Tr; act: CardActions }) {
+  const list = Object.keys(tr.noteHist).sort((a, b) => Number(a) - Number(b));
+  if (!list.length) return null;
+  return (
+    <View style={s.noteHist}>
+      {list.map((k) => (
+        <TouchableOpacity key={k} onPress={() => act.noteRound(tr, Number(k))} hitSlop={4} accessibilityRole="button" accessibilityLabel={'แก้หมายเหตุรอบ ' + k}>
+          <Text style={s.noteHistText}>
+            <Text style={{ fontWeight: '800' }}>{'รอบ ' + k + ': '}</Text>
+            {tr.noteHist[k]}
+          </Text>
+        </TouchableOpacity>
+      ))}
+    </View>
+  );
+}
+
 /** ป้ายสถานะรับคืน (เหมือน RETURN_STATUS ของหน้าเว็บ) */
+const RETURN_REASON: Record<string, string> = {
+  deleted: 'ลบรายการแล้ว', cancel: 'ยกเลิกรายการ', refund: 'คืนร้าน', unused: 'ไม่ได้ใช้ในหน้างานนี้แล้ว', over: 'เก็บเข้าคลัง (เกินแผน)',
+};
 const RETURN_STATUS: Record<string, { text: string; icon: 'alert-circle' | 'car' | 'checkmark-circle'; color: string; bg: string }> = {
   found: { text: 'ยังไม่แจ้งรับคืน', icon: 'alert-circle', color: C.bad, bg: C.badBg },
   waiting: { text: 'รอคนขับรับคืน', icon: 'car', color: C.info, bg: C.infoBg },
@@ -3643,18 +3795,18 @@ const RowCard = memo(function RowCard({ b, row, shown, cols, noteOnly, act, ctxT
   const doneTag = doneTagOf(row);
   const rc = doneAtRound ? roundColor(doneAtRound) : null;
   const poShow = row.po.length > 4 ? (poOpen ? row.po : row.po.slice(0, 3)) : row.po;
-  const inSheet = row.sec !== 'skip' && b.sheetLine(row, b.targetQty(row)) !== null;
+  const inSheet = row.sec !== 'skip' && !row.headOnly && b.sheetLine(row, b.targetQty(row)) !== null;
   const retOver = b.returnOver(row); // ส่งถึงหน้างานแล้วเกินจำนวน → รับกลับ
   const retWait = b.returnWaiting(row); // กดรับคืนแล้ว รอคนขับรับ
   const retGot = b.returnPicked(row); // คนขับรับคืนแล้ว (ป้ายเขียว)
   const reachText = b.reachText(row); // ติ๊ก 80%: ครบ 80% รอบไหน · ครบเต็มรอบไหน
   const hasTags =
-    !!row.skipReason || row.asGoods || isOver(row) || ids.length > 1 || row.parts.length > 1 || !!row.where || row.namesDiffer || row.multiUnit || !!row.hint || row.otherDo > 0 || !!doneTag || dirty
+    !!row.skipReason || row.asGoods || row.sec !== 'skip' || isOver(row) || ids.length > 1 || row.parts.length > 1 || !!row.where || row.namesDiffer || row.multiUnit || !!row.hint || row.otherDo > 0 || !!doneTag || dirty
     || retOver > 0 || retWait > 0 || retGot > 0 || !!reachText;
   const leftTone = left.tone === 'over' ? s.leftOver : left.tone === 'zero' ? s.leftZero : null;
   const leftColor = left.tone === 'over' ? C.bad : left.tone === 'zero' ? C.ok : C.warn;
   return (
-    <View style={[s.card, dirty && s.cardDirty, !!ctxTab && s.cardCtx]}>
+    <View style={[s.card, dirty && s.cardDirty, (!!ctxTab || row.headOnly) && s.cardCtx]}>
       {rc && <View style={[s.doneStrip, { backgroundColor: rc.c }]} />}
       {!!ctxTab && (
         <Text style={s.ctxNote}>{CTX_TEXT[ctxTab]}</Text>
@@ -3694,14 +3846,27 @@ const RowCard = memo(function RowCard({ b, row, shown, cols, noteOnly, act, ctxT
           {!!row.skipReason && <Chip text={row.skipReason} />}
           {/* นับเป็นของ: ส่วนไม่นับเป็นของ → ขึ้นตารางรายการ · ตั้งเองแล้วกดไม่นับกลับได้ (ยังไม่จัด/ขึ้น) · เว็บ 21 พ.ย. 69 */}
           {!!row.skipReason && (
-            <TouchableOpacity style={s.asGoodsBtn} onPress={() => act.asGoods(row, true)} accessibilityRole="button" accessibilityLabel={'นับเป็นของ ' + row.name}>
+            <TouchableOpacity style={s.asGoodsBtn} onPress={() => act.asGoods(row, row.asGoodsFlag === -1 ? 0 : 1)} accessibilityRole="button" accessibilityLabel={'นับเป็นของ ' + row.name}>
               <Text style={s.asGoodsBtnText}>นับเป็นของ</Text>
             </TouchableOpacity>
           )}
           {row.asGoods && !row.skipReason && <Chip text="นับเป็นของ (ตั้งเอง)" color={C.info} bg={C.infoBg} />}
           {row.asGoods && !row.skipReason && (
-            <TouchableOpacity style={s.asGoodsBtn} onPress={() => act.asGoods(row, false)} accessibilityRole="button" accessibilityLabel={'ไม่นับเป็นของ ' + row.name}>
+            <TouchableOpacity style={s.asGoodsBtn} onPress={() => act.asGoods(row, 0)} accessibilityRole="button" accessibilityLabel={'ไม่นับเป็นของ ' + row.name}>
               <Text style={s.asGoodsBtnText}>ไม่นับ</Text>
+            </TouchableOpacity>
+          )}
+          {/* ไม่นับเป็นของ (ตั้งเอง · เว็บ 11 ธ.ค. 69): ย้ายลงส่วนไม่นับเป็นของ · จัด/ขึ้นรถแล้วกดไม่ได้ (เซิร์ฟเวอร์กัน) */}
+          {/* หัวข้อไม่นับเป็นของ (มีรายการย่อย · เว็บ 15 ธ.ค. 69): กดนับเป็นของ = กลับเป็นรายการปกติ */}
+          {row.headOnly && <Chip text="ไม่นับเป็นของ · จัด/ขึ้นที่รายการย่อย" />}
+          {row.headOnly && (
+            <TouchableOpacity style={s.asGoodsBtn} onPress={() => act.asGoods(row, 0)} accessibilityRole="button" accessibilityLabel={'นับเป็นของ ' + row.name}>
+              <Text style={s.asGoodsBtnText}>นับเป็นของ</Text>
+            </TouchableOpacity>
+          )}
+          {!row.asGoods && !row.skipReason && !row.headOnly && row.sec !== 'skip' && (
+            <TouchableOpacity style={s.asGoodsOffBtn} onPress={() => act.asGoods(row, -1)} accessibilityRole="button" accessibilityLabel={'ไม่นับเป็นของ ' + row.name}>
+              <Text style={s.asGoodsOffText}>ไม่นับเป็นของ</Text>
             </TouchableOpacity>
           )}
           {ids.length > 1 && <Chip text={'รวม ' + ids.length + ' รายการ'} color={C.info} bg={C.infoBg} />}
@@ -3763,7 +3928,8 @@ const RowCard = memo(function RowCard({ b, row, shown, cols, noteOnly, act, ctxT
         </View>
       )}
 
-      {/* จำนวน · 80% · ค้าง */}
+      {/* จำนวน · 80% · ค้าง (หัวข้อไม่นับเป็นของไม่มี · จัด/ขึ้นที่รายการย่อย) */}
+      {!row.headOnly && (
       <View style={s.stats}>
         <View style={s.statMain}>
           <Text style={s.statLabel}>จำนวน{row.p80 ? ' (80%)' : ''}</Text>
@@ -3776,14 +3942,19 @@ const RowCard = memo(function RowCard({ b, row, shown, cols, noteOnly, act, ctxT
         <TouchableOpacity style={[s.p80, row.p80 && s.p80On, b.p80Changed(row) && s.p80Changed]} onPress={() => act.p80(row)} accessibilityLabel={'80% ' + row.name}>
           <Ionicons name={row.p80 ? 'checkbox' : 'square-outline'} size={16} color={row.p80 ? C.primary : C.muted} />
           <Text style={[s.p80Text, row.p80 && { color: C.primary }]}>80%</Text>
+          {/* สาเหตุที่เอา 80% ออก: เพิ่งเลือก (ยังไม่บันทึก) / ที่บันทึกไว้ */}
+          {!row.p80 && !!(row.p80Off?.reason || row.p80OffSaved) && (
+            <Text style={[s.p80Off, !!row.p80Off && { color: C.warn }]}>{P80_OFF_SHORT[row.p80Off?.reason || row.p80OffSaved] || ''}</Text>
+          )}
         </TouchableOpacity>
         <View style={[s.leftBox, leftTone]}>
           <Text style={[s.leftLabel, { color: leftColor }]}>ค้าง</Text>
           <Text style={[s.leftValue, { color: leftColor }]}>{left.text}</Text>
         </View>
       </View>
+      )}
 
-      {cells.map((cell) => (
+      {(row.headOnly ? [] : cells).map((cell) => (
         closedList.includes(String(cell.round)) ? (
           <RoundBox key={cell.round} b={b} tr={row} cell={cell} act={act} disabledAll={b.saving} closedView />
         ) : cell.round !== shown ? (
@@ -3833,6 +4004,7 @@ const RowCard = memo(function RowCard({ b, row, shown, cols, noteOnly, act, ctxT
         multiline
         accessibilityLabel={'หมายเหตุ ' + row.name}
       />
+      <NoteHist tr={row} act={act} />
       <View style={s.addSubRow}>
         <TouchableOpacity style={s.addSub} onPress={() => act.addSub(row)} disabled={b.saving}>
           <Ionicons name="add-circle-outline" size={16} color={C.primary} />
@@ -3965,6 +4137,7 @@ const SubCard = memo(function SubCard({ b, sub, shown, cols, act, thumbs, beside
           placeholderTextColor={C.muted}
           accessibilityLabel="หมายเหตุรายการย่อย"
         />
+        <NoteHist tr={sub} act={act} />
       </View>
     </View>
   );
@@ -4107,6 +4280,185 @@ function ChoiceModal({ visible, title, options, value, onPick, onClose, allowEmp
   );
 }
 
+/** แก้หมายเหตุรอบที่ตัดแล้ว (เว็บ #sicNrDialog · note_round_edit บันทึกทันที) · ว่าง = ลบหมายเหตุรอบนั้น */
+function NoteRoundModal({ edit, onSave, onClose }: { edit: { tr: Tr; round: number } | null; onSave: (text: string) => Promise<void>; onClose: () => void }) {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (edit) setText(edit.tr.noteHist[String(edit.round)] || '');
+  }, [edit]);
+  const max = edit?.tr.isSub ? 1000 : 5000;
+  const name = edit ? (edit.tr.isSub ? edit.tr.name : edit.tr.name) : '';
+  return (
+    <Modal visible={!!edit} transparent animationType="fade" onRequestClose={onClose}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <View style={s.pickerOverlay}>
+          <View style={s.picker}>
+            <View style={s.pickerHead}>
+              <Text style={s.pickerTitle}>แก้หมายเหตุรอบ {edit?.round}</Text>
+              <TouchableOpacity onPress={onClose} hitSlop={8} style={s.closeBtnSm} accessibilityLabel="ปิด">
+                <Ionicons name="close" size={18} color={C.soft} />
+              </TouchableOpacity>
+            </View>
+            <Text style={s.jobNoteSub}>{name}</Text>
+            <TextInput
+              style={s.jobNoteArea}
+              value={text}
+              onChangeText={setText}
+              placeholder="ว่าง = ลบหมายเหตุรอบนี้"
+              placeholderTextColor={C.faint}
+              maxLength={max}
+              multiline
+              autoFocus
+              textAlignVertical="top"
+            />
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+              <TouchableOpacity style={[s.btn, s.btnGhost]} onPress={onClose}>
+                <Text style={[s.btnText, { color: C.text }]}>ยกเลิก</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[s.btn, s.btnPrimary, busy && { opacity: 0.6 }]}
+                disabled={busy}
+                onPress={async () => {
+                  setBusy(true);
+                  await onSave(text.trim());
+                  setBusy(false);
+                }}
+              >
+                <Ionicons name="checkmark" size={17} color="#fff" />
+                <Text style={[s.btnText, { color: '#fff' }]}>บันทึก</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
+/** เอาติ๊ก 80% ออก: เลือกสาเหตุ + หมายเหตุ (เว็บ #sicP80Dialog) · อื่นๆ ต้องกรอกหมายเหตุ (ผู้ใช้สั่ง 14 ธ.ค. 69 · เซิร์ฟเวอร์ตรวจซ้ำ) */
+function P80OffModal({ row, onPick, onClose }: { row: Row | null; onPick: (reason: string, note: string) => void; onClose: () => void }) {
+  const [reason, setReason] = useState('');
+  const [note, setNote] = useState('');
+  useEffect(() => {
+    if (row) {
+      setReason('');
+      setNote('');
+    }
+  }, [row]);
+  const needNote = reason === 'other' && note.trim() === '';
+  const ready = reason !== '' && !needNote;
+  const choices: [string, string][] = [
+    ['agency', 'ส่ง 80% แล้วหน่วยงานขอส่วนที่เหลือ'],
+    ['other', 'เช่น ติ๊กผิด · ต้องกรอกหมายเหตุ'],
+  ];
+  return (
+    <Modal visible={!!row} transparent animationType="fade" onRequestClose={onClose}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <View style={s.pickerOverlay}>
+          <View style={s.picker}>
+            <View style={s.pickerHead}>
+              <Text style={s.pickerTitle}>เอาติ๊ก 80% ออก</Text>
+              <TouchableOpacity onPress={onClose} hitSlop={8} style={s.closeBtnSm} accessibilityLabel="ปิด">
+                <Ionicons name="close" size={18} color={C.soft} />
+              </TouchableOpacity>
+            </View>
+            <Text style={s.jobNoteSub}>{row?.name}</Text>
+            <View style={{ gap: 8, marginTop: 4 }}>
+              {choices.map(([key, sub]) => (
+                <TouchableOpacity key={key} style={[s.p80Pick, reason === key && s.p80PickOn]} onPress={() => setReason(key)} accessibilityRole="radio" accessibilityState={{ selected: reason === key }}>
+                  <Ionicons name={reason === key ? 'radio-button-on' : 'radio-button-off'} size={18} color={reason === key ? C.primary : C.muted} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={s.p80PickText}>{P80_OFF_TEXT[key]}</Text>
+                    <Text style={s.p80PickSub}>{sub}</Text>
+                  </View>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <TextInput
+              style={[s.jobNoteArea, { minHeight: 64, marginTop: 10 }, needNote && { borderColor: C.warn }]}
+              value={note}
+              onChangeText={setNote}
+              placeholder={reason === 'other' ? 'หมายเหตุ (ต้องกรอก)' : 'หมายเหตุ (ไม่บังคับ)'}
+              placeholderTextColor={C.faint}
+              maxLength={255}
+              multiline
+              textAlignVertical="top"
+            />
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+              <TouchableOpacity style={[s.btn, s.btnGhost]} onPress={onClose}>
+                <Text style={[s.btnText, { color: C.text }]}>ไม่เอาออก</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[s.btn, s.btnPrimary, !ready && { opacity: 0.5 }]} disabled={!ready} onPress={() => onPick(reason, note.trim())}>
+                <Text style={[s.btnText, { color: '#fff' }]}>ตกลง</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
+/** คลังรับคืน (เว็บ #sicWhDialog · return_pick_wh): จำนวน (ไม่เกินที่รอรับคืน) + ใครนำมาส่ง (บังคับ) */
+function WhReturnModal({ item, onSave, onClose }: { item: ReturnItem | null; onSave: (qty: number, note: string) => Promise<void>; onClose: () => void }) {
+  const [qty, setQty] = useState('');
+  const [note, setNote] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (item) {
+      setQty(String(num(item.qty)));
+      setNote('');
+      setErr('');
+    }
+  }, [item]);
+  const max = num(item?.qty);
+  return (
+    <Modal visible={!!item} transparent animationType="fade" onRequestClose={onClose}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <View style={s.pickerOverlay}>
+          <View style={s.picker}>
+            <View style={s.pickerHead}>
+              <Text style={s.pickerTitle}>คลังรับคืน</Text>
+              <TouchableOpacity onPress={onClose} hitSlop={8} style={s.closeBtnSm} accessibilityLabel="ปิด">
+                <Ionicons name="close" size={18} color={C.soft} />
+              </TouchableOpacity>
+            </View>
+            <Text style={s.jobNoteSub}>{item ? item.name + ' · รอรับคืน ' + fmt(max) + unitText(item.unit) : ''}</Text>
+            <Text style={s.whLabel}>จำนวนที่รับ</Text>
+            <TextInput style={s.noteInput} value={qty} onChangeText={setQty} keyboardType="decimal-pad" accessibilityLabel="จำนวนที่คลังรับคืน" />
+            <Text style={s.whLabel}>ใครนำมาส่ง <Text style={{ color: C.bad }}>*</Text></Text>
+            <TextInput style={s.noteInput} value={note} onChangeText={setNote} placeholder="เช่น ชื่อเซล/ช่าง" placeholderTextColor={C.faint} maxLength={255} accessibilityLabel="ใครนำมาส่ง" />
+            {!!err && <Text style={[s.whLabel, { color: C.bad }]}>{err}</Text>}
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+              <TouchableOpacity style={[s.btn, s.btnGhost]} onPress={onClose}>
+                <Text style={[s.btnText, { color: C.text }]}>ยกเลิก</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[s.btn, s.btnPrimary, busy && { opacity: 0.6 }]}
+                disabled={busy}
+                onPress={async () => {
+                  const q = Number(qty.replace(/,/g, ''));
+                  if (!(q > 0) || q > max + 0.001) return setErr('จำนวนต้องมากกว่า 0 และไม่เกิน ' + fmt(max));
+                  if (!note.trim()) return setErr('ใส่ว่าใครนำของมาส่งคลัง');
+                  setErr('');
+                  setBusy(true);
+                  await onSave(q, note.trim());
+                  setBusy(false);
+                }}
+              >
+                <Ionicons name="checkmark" size={17} color="#fff" />
+                <Text style={[s.btnText, { color: '#fff' }]}>รับคืน</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
 /** ป๊อปอัปหมายเหตุจัดงาน (กดช่องหมายเหตุในกล่องสถานะจัดงาน) ดูเต็ม/แก้ · readOnly = ดูอย่างเดียว (เหมือน #sicJobNoteDialog ในเว็บ) */
 function JobNoteModal({ round, value, readOnly, lockText, onSave, onClose }: {
   round: number; value: string; readOnly: boolean; lockText: string; onSave: (text: string) => void; onClose: () => void;
@@ -4226,6 +4578,9 @@ export default function SiteItemCheckScreen() {
   const [finishing, setFinishing] = useState(0); // รอบที่กำลังส่งยืนยันจบรอบ (0 = ไม่มี)
   const [retShowDone, setRetShowDone] = useState(false); // กล่องรับของคืน: รับคืนครบแล้วพับเอง · กดแสดงดูได้ (เว็บ 21 พ.ย. 69)
   const [jobNoteRound, setJobNoteRound] = useState(0); // ป๊อปอัปหมายเหตุจัดงานของรอบนี้ (0 = ปิด)
+  const [noteEdit, setNoteEdit] = useState<{ tr: Tr; round: number } | null>(null); // แก้หมายเหตุรอบที่ตัดแล้ว
+  const [p80Ask, setP80Ask] = useState<{ bd: Board; row: Row } | null>(null); // เอาติ๊ก 80% ออก รอเลือกสาเหตุ (P80OffModal)
+  const [whPick, setWhPick] = useState<ReturnItem | null>(null); // คลังรับคืน: จำนวน + ใครนำมาส่ง
   const [viewer, setViewer] = useState('');
   const [pick, setPick] = useState<{ loading: boolean; error: string; list: any[]; q: string; co: string; cancel: boolean } | null>(null);
   const [sortOpen, setSortOpen] = useState(false);
@@ -4333,7 +4688,7 @@ export default function SiteItemCheckScreen() {
   );
 
   // ข้อมูลใบส่ง (รถบริษัท): วันเวลาส่ง/วันที่ขึ้นของเปลี่ยน = ถามรถว่างใหม่ · ใบ/คำขอของรอบนี้เอง + งานที่ผูกรอบนี้ไม่นับ (เซิร์ฟเวอร์)
-  const headInternal = !!headDraft && headDraft.transport !== 'external';
+  const headInternal = !!headDraft && headDraft.transport === 'internal';
   const headAt = headDraft ? headDraft.deliver_at.replace('T', ' ') : '';
   const headLoad = headDraft ? headDraft.load_at : '';
   useEffect(() => {
@@ -4369,7 +4724,7 @@ export default function SiteItemCheckScreen() {
     const draft = headDraftRef.current;
     if (!board || !draft || !headRound || board.rounds[headRound].locked) return;
     const keep = new Set(headCars(board.rounds[headRound].savedHead).map((c) => c.vehicle));
-    const blocked = (c: { transport: string; vehicle: string }) => c.transport !== 'external' && !!c.vehicle && !keep.has(c.vehicle) && (cars[c.vehicle] || []).some((it) => BUSY_BLOCK.includes(it.kind));
+    const blocked = (c: { transport: string; vehicle: string }) => c.transport === 'internal' && !!c.vehicle && !keep.has(c.vehicle) && (cars[c.vehicle] || []).some((it) => BUSY_BLOCK.includes(it.kind));
     const extras = readExtra(draft.extra_vehicles);
     const bad = headCars(draft).filter(blocked).map((c) => c.vehicle);
     if (!bad.length) return;
@@ -4552,7 +4907,14 @@ export default function SiteItemCheckScreen() {
         if (row) setTimeout(reveal, 60);
       },
       reveal: () => setTimeout(reveal, 60),
-      p80: (row) => with_((bd) => bd.setP80(row, !row.p80)),
+      p80: (row) => with_((bd) => (row.p80 && row.p80Saved ? askP80Off(bd, row) : bd.setP80(row, !row.p80))),
+      noteRound: (tr, round) => with_((bd) => {
+        if (tr.isSub && !tr.id) {
+          bd.hooks.toast('บันทึกรายการย่อยก่อนแก้หมายเหตุ', true);
+          return;
+        }
+        setNoteEdit({ tr, round });
+      }),
       rename: (row) => with_((bd) => bd.openRename(row)),
       name: (row, text) => with_((bd) => bd.setName(row, text)),
       nameDone: (row, cancel) => with_((bd) => bd.closeRename(row, cancel)),
@@ -4572,7 +4934,7 @@ export default function SiteItemCheckScreen() {
         }),
       returnReq: (row) =>
         with_((bd) => void runReturn(bd, 'return_request', { ids: row.ids.filter((id) => num(bd.returns.items[String(id)]) > 0).join(',') })),
-      asGoods: (row, on) => with_((bd) => askAsGoods(bd, row, on)),
+      asGoods: (row, flag) => with_((bd) => askAsGoods(bd, row, flag)),
       carPick: (tr, round) => setCarPick({ tr, round }),
     };
   }
@@ -4630,21 +4992,24 @@ export default function SiteItemCheckScreen() {
   }
 
   // ---------- นับเป็นของ / ไม่นับ (เว็บ 21 พ.ย. 69 · action as_goods) ----------
-  function askAsGoods(bd: Board, row: Row, on: boolean) {
+  // flag: 1 นับเป็นของ · 0 กลับตามประเภท · -1 ไม่นับเป็นของ (ตั้งเอง · ย้ายลงส่วนไม่นับเป็นของ)
+  function askAsGoods(bd: Board, row: Row, flag: number) {
+    // ปุ่มนับเป็นของ (ส่วนไม่นับ) = ย้ายขึ้นตาราง · flag 0 จากส่วนไม่นับเป็นของ (เคยตั้ง -1) ก็ขึ้นตารางเหมือนกัน
+    const on = flag === 1 || (flag === 0 && (row.sec === 'skip' || row.headOnly)); // หัวข้อไม่นับเป็นของ = กลับเป็นรายการปกติ
     if (bd.saveBar().dirty) {
       bd.hooks.toast('มีที่แก้ค้างอยู่ กดบันทึกก่อน แล้วค่อยกด' + (on ? 'นับเป็นของ' : 'ไม่นับ'), true);
       return;
     }
     Alert.alert(
       on ? 'นับเป็นของ?' : 'ไม่นับเป็นของ?',
-      row.name + (on ? '\nย้ายขึ้นตารางรายการ จัด/ขึ้นรถ/ออกใบส่งได้' : '\nกลับไปส่วนไม่นับเป็นของ'),
+      row.name + (on ? '\nย้ายขึ้นตารางรายการ จัด/ขึ้นรถ/ออกใบส่งได้' : '\nย้ายลงส่วนไม่นับเป็นของ ไม่ต้องจัด/ส่ง'),
       [
         { text: 'ไม่ใช่', style: 'cancel' },
         {
-          text: on ? 'นับเป็นของ' : 'ไม่นับ',
+          text: on ? 'นับเป็นของ' : 'ไม่นับเป็นของ',
           onPress: async () => {
             try {
-              await bd.hooks.api('as_goods', { ids: row.ids.join(','), on: on ? '1' : '0' });
+              await bd.hooks.api('as_goods', { ids: row.ids.join(','), on: String(flag) });
               await loadPage(bd.project.id, on ? 'นับเป็นของแล้ว · ' + row.name : 'ไม่นับเป็นของแล้ว · ' + row.name);
             } catch (err: any) {
               bd.hooks.toast(err?.message || 'บันทึกไม่สำเร็จ', true);
@@ -4656,15 +5021,36 @@ export default function SiteItemCheckScreen() {
   }
 
   // ---------- รับของคืนจากหน้างาน ----------
-  async function runReturn(bd: Board, action: 'return_request' | 'return_cancel' | 'return_pick' | 'return_dismiss', fields: Record<string, string>) {
+  async function runReturn(bd: Board, action: ReturnAction, fields: Record<string, string>) {
     try {
-      await bd.returnAction(action, fields);
+      const data = await bd.returnAction(action, fields);
       const target = bd.returns.target;
       bd.hooks.toast(action === 'return_cancel' ? 'ยกเลิกรอรับคืนแล้ว' : action === 'return_pick' ? 'รับคืนแทนจัดส่งแล้ว' : action === 'return_dismiss' ? 'ล้างรายการที่รับคืนแล้ว'
+        : action === 'return_pick_wh' ? 'คลังรับคืนแล้ว' + (num(data?.left) > 0 ? ' · ที่เหลือ ' + fmt(num(data.left)) + ' รอรอบถัดไป' : '')
+        : action === 'return_ack' ? 'คลังรับทราบแล้ว' : action === 'return_unpick_wh' ? 'ยกเลิกคลังรับคืนแล้ว'
         : 'แจ้งรับของคืนแล้ว · ' + (target ? 'ขึ้นในใบส่งรอบ ' + target.round : 'รอรอบถัดไป'));
+      return true;
     } catch (err: any) {
       bd.hooks.toast(err?.message || 'บันทึกไม่สำเร็จ', true);
+      return false;
     }
+  }
+  // คลังรับคืน (เว็บ 9–10 ธ.ค. 69 · สิทธิ์ btn_sic_return_wh)
+  function askWhAck(bd: Board, r: ReturnItem) {
+    Alert.alert('คลังรับทราบ?', r.name + ' ' + fmt(r.picked_qty) + unitText(r.unit) + '\nของเข้าคลังแล้ว', [
+      { text: 'ไม่ใช่', style: 'cancel' },
+      { text: 'รับทราบ', onPress: () => void runReturn(bd, 'return_ack', { ids: String(r.id) }) },
+    ]);
+  }
+  function askWhUndo(bd: Board, r: ReturnItem) {
+    Alert.alert('ยกเลิกคลังรับคืน?', r.name + ' ' + fmt(r.picked_qty) + unitText(r.unit) + '\nกลับเป็นรอรับคืน', [
+      { text: 'ไม่ใช่', style: 'cancel' },
+      { text: 'ยกเลิกรับ', style: 'destructive', onPress: () => void runReturn(bd, 'return_unpick_wh', { id: String(r.id) }) },
+    ]);
+  }
+  // เอาติ๊ก 80% ออก (ที่บันทึกว่าติ๊ก) = เลือกสาเหตุก่อน · ไม่เลือก = คงติ๊กไว้ (เว็บ askP80Off)
+  function askP80Off(bd: Board, row: Row) {
+    setP80Ask({ bd, row });
   }
   // ---------- ยืนยันจบรอบ (ผู้ใช้สั่ง 13 พ.ย. 69 "กดบันทึกยังไม่จบรอบ ให้มียืนยันจบแล้วด้วย") ----------
   // ต้องบันทึกให้หมดก่อน (ไม่มีอะไรค้างในแถบบันทึก) · จบแล้วหน้าแจ้งจัดงานไม่แสดงรอบนี้ · รอบนี้ดูได้อย่างเดียวจนกดแก้ไข
@@ -4675,9 +5061,12 @@ export default function SiteItemCheckScreen() {
       return;
     }
     const left = bd.roundProgress(round).left;
+    // ขนส่ง Express: จบรอบ = ใบส่งของคันนั้นส่งสำเร็จทันที (เหมือนเว็บ)
+    const express = headCars(bd.rounds[round].savedHead).some((car) => car.transport === 'express');
     Alert.alert(
       'ยืนยันจบรอบ ' + round + '?',
       (left > 0 ? 'ยังค้างขึ้น ' + left + ' รายการ (ส่งรอบถัดไป)\n' : '') +
+        (express ? 'ขนส่ง Express: ใบส่งของจะเป็นส่งสำเร็จทันที (ปิดใบ)\n' : '') +
         'จบแล้วหน้าแจ้งจัดงานไม่แสดงรอบนี้ · ' +
         (bd.canEditRound ? 'แก้ต่อได้ที่ปุ่มแก้ไข' : 'แก้ต่อได้เฉพาะคนที่มีสิทธิ์แก้ไขรอบ'),
       [
@@ -4689,8 +5078,9 @@ export default function SiteItemCheckScreen() {
   async function runFinish(bd: Board, round: number) {
     setFinishing(round);
     try {
-      await bd.finishRound(round);
-      bd.hooks.toast('ยืนยันจบรอบ ' + round + ' แล้ว');
+      const expressClosed = await bd.finishRound(round);
+      if (expressClosed > 0) bd.hooks.reload('ยืนยันจบรอบ ' + round + ' แล้ว · ขนส่ง Express ใบส่งของส่งสำเร็จ ' + expressClosed + ' รายการ');
+      else bd.hooks.toast('ยืนยันจบรอบ ' + round + ' แล้ว');
     } catch (err: any) {
       bd.hooks.toast(err?.message || 'บันทึกไม่สำเร็จ', true);
     } finally {
@@ -4975,10 +5365,10 @@ export default function SiteItemCheckScreen() {
         // แท็บค้าง: รายการหลักค้าง หรือมีย่อยค้าง · แท็บครบแล้ว: รายการหลักครบ หรือมีย่อยครบ (นับรวมกัน)
         // เลือกรอบ: ค้าง/เกิน/ทั้งหมด = รายการหลักอยู่ในรอบ หรือมีย่อยของแท็บนี้อยู่ในรอบ · ครบแล้ว = ครบในรอบนั้น · แท็บจัด = รอบอยู่ในเงื่อนไขแล้ว
         const inTab = (tab === 'done'
-            ? [row as Tr, ...countedSubs(row)].some((tr) => doneAt(tr) > 0 && (!picked || doneAt(tr) === picked))
+            ? [...(row.headOnly ? [] : [row as Tr]), ...countedSubs(row)].some((tr) => doneAt(tr) > 0 && (!picked || doneAt(tr) === picked))
             : tab === 'packed'
-              ? [row as Tr, ...countedSubs(row)].some((tr) => packHit(tr, packView, picked))
-              : (tab === 'all' || (tab === 'over' ? g.sec !== 'skip' && rowOver(row) : !isDone(row) || subLeft(row))) && passRound(row))
+              ? [...(row.headOnly ? [] : [row as Tr]), ...countedSubs(row)].some((tr) => packHit(tr, packView, picked))
+              : (tab === 'all' || (tab === 'over' ? g.sec !== 'skip' && rowOver(row) : (!row.headOnly && !isDone(row)) || subLeft(row))) && passRound(row))
           || b.trDirty(row) || row.subs.some((sb) => b.trDirty(sb)) || row === focusRow;
         return isMatch && !collapsed && inTab;
       });
@@ -5021,13 +5411,14 @@ export default function SiteItemCheckScreen() {
           row.subs.forEach((sb) => {
             const dirtySub = b.trDirty(sb);
             const own = !(splitTab && counted.includes(sb)) || inOwnTab(sb);
-            const beside = !own && tab === 'todo' && !isDone(row);
+            const beside = !own && tab === 'todo' && !isDone(row) && !row.headOnly;
             if (!own && !dirtySub && !beside) return;
             if (onlySubs && !dirtySub && !b.inRound(sb, picked)) return;
             subs.push({ sb, beside: beside && !dirtySub });
           });
-          const ctx: CtxTab =
-            splitTab && !inOwnTab(row) && !editing && subs.some((x) => counted.includes(x.sb))
+          const ctx: CtxTab = row.headOnly
+            ? '' // หัวข้อไม่นับเป็นของ จางของมันเองอยู่แล้ว
+            : splitTab && !inOwnTab(row) && !editing && subs.some((x) => counted.includes(x.sb))
               ? tab === 'packed'
                 ? packView
                 : (tab as 'todo' | 'done')
@@ -5321,7 +5712,7 @@ export default function SiteItemCheckScreen() {
             {(allDone && !retShowDone ? [] : boxList).map((r) => {
               const st = RETURN_STATUS[r.status] || RETURN_STATUS.found;
               return (
-              <View key={r.id} style={[s.returnItem, r.status === 'picked' && { borderColor: C.ok, backgroundColor: C.okBg }]}>
+              <View key={r.id} style={[s.returnItem, r.status === 'picked' && { borderColor: C.ok, backgroundColor: C.okBg }, r.status === 'picked' && !!r.ack_wait && { borderColor: C.warn, backgroundColor: C.warnBg }]}>
                 <View style={{ flex: 1, gap: 4 }}>
                   <View style={[s.returnStatus, { backgroundColor: st.bg }]}>
                     <Ionicons name={st.icon} size={12} color={st.color} />
@@ -5333,20 +5724,43 @@ export default function SiteItemCheckScreen() {
                       {(r.status === 'picked' ? fmt(r.picked_qty) + (returnShort(r) ? ' จาก ' + fmt(r.qty) : '') : fmt(r.qty)) + unitText(r.unit)}
                     </Text>
                     <Chip
-                      text={r.reason === 'deleted' ? 'ลบรายการแล้ว' : r.reason === 'cancel' ? 'ยกเลิกรายการ' : 'แก้จำนวนลด'}
-                      color={r.reason === 'deleted' || r.reason === 'cancel' ? C.warn : C.info}
-                      bg={r.reason === 'deleted' || r.reason === 'cancel' ? C.warnBg : C.infoBg}
+                      text={RETURN_REASON[r.reason] || 'แก้จำนวนลด'}
+                      color={['deleted', 'cancel', 'refund', 'unused'].includes(r.reason) ? C.warn : C.info}
+                      bg={['deleted', 'cancel', 'refund', 'unused'].includes(r.reason) ? C.warnBg : C.infoBg}
                     />
                   </View>
                   <Text style={s.returnMeta}>{returnMeta(r)}</Text>
+                  {/* คลังรับคืนเอง: ใครนำมาส่ง + ยกเลิกรับ (กดผิด) */}
+                  {isWhPick(r) && (
+                    <View style={s.whBox}>
+                      <Text style={s.whBoxText}>นำมาส่งโดย <Text style={{ fontWeight: '800', color: C.text }}>{r.pick_note || '-'}</Text></Text>
+                      {board.canReturnWh && (
+                        <TouchableOpacity onPress={() => askWhUndo(board, r)} hitSlop={8} accessibilityRole="button" accessibilityLabel={'ยกเลิกคลังรับคืน ' + r.name}>
+                          <Text style={s.returnCancel}>ยกเลิกรับ</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                  )}
                 </View>
+                {/* คนขับรับแล้ว รอคลังรับทราบ = ยอดเบิกสต๊อกลดตอนกด */}
+                {r.status === 'picked' && !!r.ack_wait && board.canReturnWh && (
+                  <TouchableOpacity style={[s.returnBtn, { borderColor: C.warn }]} onPress={() => askWhAck(board, r)} accessibilityRole="button" accessibilityLabel={'คลังรับทราบ ' + r.name}>
+                    <Text style={[s.returnBtnText, { color: C.warn }]}>คลังรับทราบ</Text>
+                  </TouchableOpacity>
+                )}
+                {/* ของอยู่หน้างาน (ไม่ได้อยู่บนรถ): คลังรับคืนเอง เซล/ช่างขนมาส่ง */}
+                {r.status === 'waiting' && !r.pin_do && board.canReturnWh && (
+                  <TouchableOpacity style={[s.returnBtn, { borderColor: C.info }]} onPress={() => setWhPick(r)} accessibilityRole="button" accessibilityLabel={'คลังรับคืน ' + r.name}>
+                    <Text style={[s.returnBtnText, { color: C.info }]}>คลังรับคืน</Text>
+                  </TouchableOpacity>
+                )}
                 {r.status === 'found' && (
                   <TouchableOpacity style={s.returnBtn} onPress={() => void runReturn(board, 'return_request', { found: String(r.id) })} accessibilityRole="button" accessibilityLabel={'รับของคืน ' + r.name}>
                     <Ionicons name="arrow-undo" size={13} color={C.bad} />
                     <Text style={s.returnBtnText}>รับของคืน</Text>
                   </TouchableOpacity>
                 )}
-                {r.status === 'waiting' && !!r.pin_do && (
+                {r.status === 'waiting' && !!r.pin_do && !r.pin_left && (
                   <TouchableOpacity style={s.returnBtn} onPress={() => askPickHere(board, r)} accessibilityRole="button" accessibilityLabel={'รับคืนแทนจัดส่ง ' + r.name}>
                     <Text style={s.returnBtnText}>รับคืนแทนจัดส่ง</Text>
                   </TouchableOpacity>
@@ -5920,6 +6334,7 @@ export default function SiteItemCheckScreen() {
     const d = headDraft;
     const set = (patch: Partial<Head>) => setHeadDraft((h) => (h ? { ...h, ...patch } : h));
     const external = d.transport === 'external';
+    const express = d.transport === 'express';
     const datePart = d.deliver_at ? d.deliver_at.slice(0, 10) : '';
     const timePart = d.deliver_at ? d.deliver_at.slice(11, 16) : '';
     const staffSet = new Set(b.transport.users);
@@ -5958,7 +6373,7 @@ export default function SiteItemCheckScreen() {
     };
     // คน/รถที่เลือกให้คันอื่นแล้ว: จาง + เลือกไม่ได้ (เว็บ paintTaken · 21 พ.ย. 69 "กันเลือกซ้ำ")
     const slots: { key: string; kind: 'person' | 'vehicle'; value: string; label: string }[] = [];
-    if (!external)
+    if (d.transport === 'internal')
       slots.push(
         { key: 'driver', kind: 'person', value: d.driver, label: 'คนขับคันที่ 1' },
         { key: 'helper', kind: 'person', value: d.helper, label: 'ผู้ช่วยคันที่ 1' },
@@ -5974,10 +6389,12 @@ export default function SiteItemCheckScreen() {
     });
     const takenBy = (slot: string, kind: 'person' | 'vehicle', value: string) => slots.find((x) => x.key !== slot && x.kind === kind && !!x.value && x.value === value)?.label || '';
     const pick = choice.startsWith('x:') ? { idx: Number(choice.split(':')[1]), field: choice.split(':')[2] } : { idx: -1, field: choice };
-    const curVal = pick.idx < 0 ? str((d as any)[pick.field]) : str((extras[pick.idx] as any)?.[pick.field]);
+    // ขนส่ง Express: เลือกบริษัท (choice 'express' / 'x:i:express') เก็บในช่อง driver
+    const pickField = pick.field === 'express' ? 'driver' : pick.field;
+    const curVal = pick.idx < 0 ? str((d as any)[pickField]) : str((extras[pick.idx] as any)?.[pickField]);
     const setVal = (v: string) => {
-      if (pick.idx < 0) set({ [pick.field]: v } as Partial<Head>);
-      else setExtras(extras.map((car, j) => (j === pick.idx ? { ...car, [pick.field]: v } : car)));
+      if (pick.idx < 0) set({ [pickField]: v } as Partial<Head>);
+      else setExtras(extras.map((car, j) => (j === pick.idx ? { ...car, [pickField]: v } : car)));
     };
     /**
      * เลือกรถที่ทีมขนส่งใช้อยู่ = ฝากงานไปกับรถคันนั้น → คนขับ/ผู้ช่วยของรถคันนั้นมาใส่ให้ (เหมือน pullCrew ของเว็บ)
@@ -6031,10 +6448,10 @@ export default function SiteItemCheckScreen() {
               style={[s.btn, s.btnPrimary]}
               onPress={() => {
                 const head: Head = {
-                  transport: external ? 'external' : 'internal',
+                  transport: express ? 'express' : external ? 'external' : 'internal',
                   driver: d.driver.trim(),
-                  helper: external ? '' : d.helper.trim(),
-                  vehicle: d.vehicle.trim(),
+                  helper: external || express ? '' : d.helper.trim(),
+                  vehicle: express ? '' : d.vehicle.trim(),
                   extra_vehicles: normExtra(d.extra_vehicles),
                   receiver: d.receiver.trim(),
                   organizer: d.organizer.trim(),
@@ -6080,18 +6497,30 @@ export default function SiteItemCheckScreen() {
           {extras.length > 0 && <Text style={s.carTitle}>คันที่ 1</Text>}
           <Text style={s.formLabel}>การขนส่ง</Text>
           <View style={s.segment}>
-            {(['internal', 'external'] as const).map((t) => (
+            {(['internal', 'external', 'express'] as const).map((t) => (
               <TouchableOpacity
                 key={t}
                 style={[s.segmentBtn, d.transport === t && s.segmentOn]}
                 onPress={() => set(t === d.transport ? {} : { transport: t, driver: '', vehicle: '', helper: '' })}
               >
-                <Ionicons name={t === 'internal' ? 'business-outline' : 'cube-outline'} size={15} color={d.transport === t ? C.primary : C.muted} />
-                <Text style={[s.segmentText, d.transport === t && { color: C.primary }]}>{t === 'internal' ? 'รถบริษัท' : 'รถนอก / ขนส่ง'}</Text>
+                <Ionicons name={t === 'internal' ? 'business-outline' : t === 'express' ? 'paper-plane-outline' : 'cube-outline'} size={15} color={d.transport === t ? C.primary : C.muted} />
+                <Text style={[s.segmentText, d.transport === t && { color: C.primary }]}>{transportLabel(t)}</Text>
               </TouchableOpacity>
             ))}
           </View>
-          {!external ? (
+          {express ? (
+            <>
+              <Text style={s.formLabel}>
+                บริษัทขนส่ง <Text style={{ color: C.bad }}>*</Text>
+              </Text>
+              <TouchableOpacity style={s.selectBox} onPress={() => setChoice('express')}>
+                <Ionicons name="paper-plane-outline" size={15} color={C.muted} />
+                <Text style={[s.selectText, !d.driver && s.placeholder]}>{d.driver || 'เลือกบริษัทขนส่ง'}</Text>
+                <Ionicons name="chevron-down" size={15} color={C.muted} />
+              </TouchableOpacity>
+              <Text style={s.fieldHint}>เพิ่มบริษัทได้ที่หน้าเว็บ รายชื่อคนขับ แท็บ ขนส่ง Express</Text>
+            </>
+          ) : !external ? (
             <>
               <Text style={s.formLabel}>
                 คนขับ <Text style={{ color: C.bad }}>*</Text>
@@ -6122,7 +6551,7 @@ export default function SiteItemCheckScreen() {
               <Text style={s.formLabel}>
                 ชื่อคนขับหรือขนส่ง <Text style={{ color: C.bad }}>*</Text>
               </Text>
-              <TextInput style={s.textField} value={d.driver} onChangeText={(t) => set({ driver: t })} maxLength={255} placeholder="เช่น ส่งแฟลช" placeholderTextColor={C.muted} />
+              <TextInput style={s.textField} value={d.driver} onChangeText={(t) => set({ driver: t })} maxLength={255} placeholder="เช่น รถรับจ้าง" placeholderTextColor={C.muted} />
               <Text style={s.formLabel}>ทะเบียนรถ / เลขพัสดุ</Text>
               <TextInput style={s.textField} value={d.vehicle} onChangeText={(t) => set({ vehicle: t })} maxLength={100} placeholder="ไม่บังคับ" placeholderTextColor={C.muted} />
             </>
@@ -6136,17 +6565,28 @@ export default function SiteItemCheckScreen() {
                 </TouchableOpacity>
               </View>
               <View style={s.segment}>
-                {(['internal', 'external'] as const).map((t) => (
+                {(['internal', 'external', 'express'] as const).map((t) => (
                   <TouchableOpacity
                     key={t}
                     style={[s.segmentBtn, car.transport === t && s.segmentOn]}
                     onPress={() => setExtras(extras.map((c, j) => (j === i && c.transport !== t ? { transport: t, driver: '', helper: '', vehicle: '' } : c)))}
                   >
-                    <Text style={[s.segmentText, car.transport === t && { color: C.primary }]}>{t === 'internal' ? 'รถบริษัท' : 'รถนอก / ขนส่ง'}</Text>
+                    <Text style={[s.segmentText, car.transport === t && { color: C.primary }]}>{transportLabel(t)}</Text>
                   </TouchableOpacity>
                 ))}
               </View>
-              {car.transport === 'internal' ? (
+              {car.transport === 'express' ? (
+                <>
+                  <Text style={s.formLabel}>
+                    บริษัทขนส่ง <Text style={{ color: C.bad }}>*</Text>
+                  </Text>
+                  <TouchableOpacity style={s.selectBox} onPress={() => setChoice('x:' + i + ':express')}>
+                    <Ionicons name="paper-plane-outline" size={15} color={C.muted} />
+                    <Text style={[s.selectText, !car.driver && s.placeholder]}>{car.driver || 'เลือกบริษัทขนส่ง'}</Text>
+                    <Ionicons name="chevron-down" size={15} color={C.muted} />
+                  </TouchableOpacity>
+                </>
+              ) : car.transport === 'internal' ? (
                 <>
                   <Text style={s.formLabel}>
                     คนขับ <Text style={{ color: C.bad }}>*</Text>
@@ -6182,7 +6622,7 @@ export default function SiteItemCheckScreen() {
                     value={car.driver}
                     onChangeText={(t) => setExtras(extras.map((c, j) => (j === i ? { ...c, driver: t } : c)))}
                     maxLength={255}
-                    placeholder="เช่น ส่งแฟลช"
+                    placeholder="เช่น รถรับจ้าง"
                     placeholderTextColor={C.muted}
                   />
                   <Text style={s.formLabel}>ทะเบียนรถ / เลขพัสดุ</Text>
@@ -6279,6 +6719,17 @@ export default function SiteItemCheckScreen() {
           searchable
           onPick={(v) => {
             pickVehicle(v);
+            setChoice('');
+          }}
+          onClose={() => setChoice('')}
+        />
+        <ChoiceModal
+          visible={pick.field === 'express'}
+          title={'เลือกบริษัทขนส่ง' + (pick.idx >= 0 ? ' คันที่ ' + (pick.idx + 2) : extras.length ? ' คันที่ 1' : '')}
+          options={withValue((b.transport.express || []).map((n) => ({ value: n, label: n })), curVal)}
+          value={curVal}
+          onPick={(v) => {
+            setVal(v);
             setChoice('');
           }}
           onClose={() => setChoice('')}
@@ -6938,6 +7389,36 @@ export default function SiteItemCheckScreen() {
         }}
         onClose={() => setJobNoteRound(0)}
       />
+      <P80OffModal
+        row={p80Ask?.row ?? null}
+        onPick={(reason, note) => {
+          if (p80Ask) p80Ask.bd.setP80(p80Ask.row, false, { reason, note });
+          setP80Ask(null);
+        }}
+        onClose={() => setP80Ask(null)}
+      />
+      <NoteRoundModal
+        edit={noteEdit}
+        onSave={async (text) => {
+          if (!noteEdit) return;
+          try {
+            const saved = await b.noteRoundEdit(noteEdit.tr, noteEdit.round, text);
+            b.hooks.toast(saved ? 'แก้หมายเหตุรอบ ' + noteEdit.round + ' แล้ว' : 'ลบหมายเหตุรอบ ' + noteEdit.round + ' แล้ว');
+            setNoteEdit(null);
+          } catch (err: any) {
+            b.hooks.toast(err?.message || 'บันทึกไม่สำเร็จ', true);
+          }
+        }}
+        onClose={() => setNoteEdit(null)}
+      />
+      <WhReturnModal
+        item={whPick}
+        onSave={async (qty, note) => {
+          if (!whPick) return;
+          if (await runReturn(b, 'return_pick_wh', { id: String(whPick.id), qty: String(qty), note })) setWhPick(null);
+        }}
+        onClose={() => setWhPick(null)}
+      />
       {renderLeave()}
       {renderHead()}
       {renderCarPick()}
@@ -7444,6 +7925,18 @@ const s = StyleSheet.create({
   poQty: { marginLeft: 'auto', fontSize: 11.5, color: C.soft, fontWeight: '600' },
   poMoreBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start' },
   poMore: { fontSize: 12, color: C.primary, fontWeight: '800' },
+  noteHist: { marginTop: 6, gap: 4 },
+  noteHistText: { fontSize: 12, color: C.soft, textDecorationLine: 'underline', textDecorationColor: C.line },
+  p80Off: { fontSize: 10, fontWeight: '700', color: C.soft },
+  p80Pick: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: C.line, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: '#fff' },
+  p80PickOn: { borderColor: C.primaryLine, backgroundColor: C.primarySoft },
+  p80PickText: { fontSize: 14, fontWeight: '800', color: C.text },
+  p80PickSub: { fontSize: 11, color: C.soft, marginTop: 2 },
+  asGoodsOffBtn: { borderWidth: 1, borderColor: C.line, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 3, backgroundColor: '#fff' },
+  asGoodsOffText: { fontSize: 11.5, fontWeight: '700', color: C.muted },
+  whBox: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 4, flexWrap: 'wrap' },
+  whBoxText: { fontSize: 12, color: C.soft },
+  whLabel: { fontSize: 12.5, fontWeight: '700', color: C.soft, marginTop: 10, marginBottom: 4 },
   noteInput: { borderWidth: 1, borderColor: C.lineSoft, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, fontSize: 13.5, color: C.text, backgroundColor: C.surface2, minHeight: 42 },
   billList: { gap: 4, backgroundColor: C.surface2, borderRadius: 12, padding: 9 },
   billBack: { fontSize: 11.5, color: C.bad },
