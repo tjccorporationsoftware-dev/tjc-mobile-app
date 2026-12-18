@@ -458,8 +458,9 @@ function ProjectCard({
         <Text style={styles.cardCompanyTag} numberOfLines={1}>{item.company}</Text>
       </View>
 
-      <Text style={styles.cardProjectName} numberOfLines={2}>{item.projectName}</Text>
-      <Text style={styles.cardSub} numberOfLines={1}>{item.customer}</Text>
+      {/* ชื่อหน่วยงาน (ลูกค้า) เด่นกว่าชื่อโครงการ — ฝ่ายบัญชีตามหนี้ตามหน่วยงาน */}
+      <Text style={styles.cardProjectName} numberOfLines={2}>{item.customer || '-'}</Text>
+      <Text style={styles.cardSub} numberOfLines={2}>{item.projectName}</Text>
 
       <View style={styles.cardSummaryBottomRow}>
         <View style={{ flex: 1 }}>
@@ -557,11 +558,12 @@ function ProjectDetailBody({
         </View>
         <View style={styles.cardHeadRight}>
           <Text style={styles.company}>{item.company}</Text>
-          <Text style={styles.customer}>ลูกค้า: {item.customer}</Text>
         </View>
       </View>
 
-      <Text style={styles.projectName}>{item.projectName}</Text>
+      {/* ชื่อหน่วยงาน (ลูกค้า) เด่น · ชื่อโครงการเป็นบรรทัดรอง */}
+      <Text style={styles.projectName}>{item.customer || '-'}</Text>
+      <Text style={styles.customer}>{item.projectName}</Text>
 
       <View style={styles.peopleRow}>
         <Pressable onPress={onOwnerPress} style={({ pressed }) => [styles.ownerChip, pressed && styles.pressed]}>
@@ -1769,7 +1771,7 @@ export default function AccountingDashboard({
                 <Text style={styles.sheetResetText}>ค่าเริ่มต้น</Text>
               </Pressable>
               <Pressable style={styles.sheetApplyBtn} onPress={() => setFilterSheetOpen(false)}>
-                <Text style={styles.sheetApplyText}>ดูผลลัพธ์ ({projects.length})</Text>
+                <Text style={styles.sheetApplyText}>ดูผลลัพธ์ ({loading ? '...' : listTotal.toLocaleString('en-US')})</Text>
               </Pressable>
             </View>
           </Pressable>
@@ -2026,7 +2028,7 @@ const styles = StyleSheet.create({
   jobNo: { color: '#4f46e5', fontSize: 24, fontWeight: '900', letterSpacing: -0.6, marginTop: 1 },
   cardHeadRight: { alignItems: 'flex-end' },
   company: { color: '#4a5d72', fontSize: 13, fontWeight: '900', letterSpacing: 0.3 },
-  customer: { color: '#8b98a8', fontSize: 11, marginTop: 3 },
+  customer: { color: '#64748b', fontSize: 12, lineHeight: 18, marginTop: 3 }, // บรรทัดรอง: ชื่อโครงการ
   // จังหวะระยะห่างแนวตั้งของการ์ด — รวมเป็น 12px คั่นทุกส่วน (เดิมมี 11/12/13 ปนกันไม่มีแพทเทิร์น)
   projectName: { color: '#22364c', fontSize: 13, lineHeight: 19, fontWeight: '700', marginTop: 12 },
 

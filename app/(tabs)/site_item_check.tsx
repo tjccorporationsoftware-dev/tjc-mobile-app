@@ -6519,6 +6519,7 @@ export default function SiteItemCheckScreen() {
                 <Ionicons name="chevron-down" size={15} color={C.muted} />
               </TouchableOpacity>
               <Text style={s.fieldHint}>เพิ่มบริษัทได้ที่หน้าเว็บ รายชื่อคนขับ แท็บ ขนส่ง Express</Text>
+              <Text style={s.fieldHint}>ส่ง Express = ไม่ใช้รถ งานในตารางจัดส่งของรอบนี้จะถูกปลด ไปรอรอบใหม่</Text>
             </>
           ) : !external ? (
             <>
