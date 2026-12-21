@@ -1935,7 +1935,7 @@ export default function SiteJobBoardScreen() {
                 list.map((r) => {
                   const round = num(r.round);
                   const current = round === num(data.current);
-                  const why = current ? '' : r.locked ? 'คนขับยืนยันใบส่งแล้ว' : num(r.other) ? 'มีงานขนส่ง #' + num(r.other) + ' แล้ว' : r.express ? 'ส่งขนส่ง Express ไม่ใช้รถ' : '';
+                  const why = current ? '' : r.locked ? 'คนขับยืนยันใบส่งแล้ว' : num(r.other) ? 'มีงานขนส่ง #' + num(r.other) + ' แล้ว' : r.express ? 'ส่งขนส่ง Express / รับของเอง ไม่ใช้รถ' : '';
                   const sent = !!r.locked || !!r.done || r.status === 'done' || r.status === 'billed';
                   const stateText = sent ? 'ส่งไปแล้ว' : LINKED_TEXT[str(r.status)] ?? STATUS[str(r.status) as Status]?.label ?? '';
                   const off = current || !!why || !data.can_move || rpBusy > 0;

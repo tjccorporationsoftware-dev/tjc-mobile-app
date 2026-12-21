@@ -212,7 +212,9 @@ interface ReturnItem {
   id: number; item: number; name: string; unit: string; qty: number; reason: string; status: string; by: string; at: string;
   target_round: number; target_do: string; do: string; round: number; picked_qty: number; picked_by: string; picked_at: string;
   pin_do?: string; // ขึ้นรถไปกับใบนี้แล้วรายการถูกลบ (รับคืนในใบนี้ · เว็บ 21 พ.ย. 69)
-  pin_left?: boolean; // รถออกไปแล้วกับใบนั้น (คนขับนำกลับ ไม่มีปุ่ม)
+  pin_left?: boolean; // รถออกไปแล้วกับใบนั้น
+  // เว็บ 19 ธ.ค. 69: ขึ้นรถไป sent − ใช้ use = เอากลับ · undo = กดยกเลิกแล้วย้อนอะไร (แผน from → to / เอาออกจากคลัง / เอาป้ายออก)
+  sent?: number; use?: number; undo?: { kind: string; full: boolean; from: number; to: number };
   dismissed?: boolean; // ล้างออกจากกล่องรับของคืนแล้ว (ป้ายรับคืนแล้วในแถวยังนับ)
   // คลังรับคืน (เว็บ 9–10 ธ.ค. 69 · แอป 14 ธ.ค. 69): คนขับรับแล้วรอคลังรับทราบ · คลังรับเอง = picked_by ลงท้าย (คลังรับคืน) + pick_note ใครนำมาส่ง
   ack_wait?: boolean; ack_by?: string; ack_at?: string; pick_note?: string; refund_qty?: number;
@@ -460,9 +462,18 @@ const avatarColor = (name: string) => `hsl(${hueOf(name)}, 55%, 45%)`;
  * การขนส่ง: internal = รถบริษัท · external = รถนอก · express = ขนส่ง Express (เลือกบริษัท · เว็บ 14 ธ.ค. 69)
  * express เก็บชื่อบริษัทในช่อง driver ไม่มีคนรถ/ทะเบียน · ตรงกับ sic_transport_norm / sic_transport_label ของเว็บ
  */
-type TransportKind = 'internal' | 'external' | 'express';
-const transportNorm = (t: any): TransportKind => (t === 'external' || t === 'express' ? t : 'internal');
-const transportLabel = (t: string) => (t === 'express' ? 'ขนส่ง Express' : t === 'external' ? 'รถนอก' : 'รถบริษัท');
+// pickup = รับของเอง (ช่างมารับ / เซลรับไปส่ง · เว็บ 18 ธ.ค. 69) กติกาเดียวกับ express · noCar = ไม่ใช้รถ (sic_transport_nocar)
+type TransportKind = 'internal' | 'external' | 'express' | 'pickup';
+const transportNorm = (t: any): TransportKind => (t === 'external' || t === 'express' || t === 'pickup' ? t : 'internal');
+const noCar = (t: string) => t === 'express' || t === 'pickup';
+// รับของเอง: ช่าง (พิมพ์ชื่อ) / เซล (เลือกจาก users) · ช่อง driver = "ช่าง: ชื่อ" / "เซล: ชื่อ" (เว็บ pickupSplit · 18 ธ.ค. 69)
+type PickupWho = 'ช่าง' | 'เซล';
+const pickupSplit = (driver: string): { who: PickupWho; name: string } => {
+  const m = String(driver || '').match(/^(ช่าง|เซล):\s*(.*)$/);
+  return m ? { who: m[1] as PickupWho, name: m[2].trim() } : { who: 'ช่าง', name: String(driver || '').trim() };
+};
+const pickupJoin = (who: PickupWho, name: string) => (String(name || '').trim() ? who + ': ' + String(name).trim() : '');
+const transportLabel = (t: string) => (t === 'express' ? 'ขนส่ง Express' : t === 'pickup' ? 'รับของเอง' : t === 'external' ? 'รถนอก' : 'รถบริษัท');
 interface ExtraCar { transport: TransportKind; driver: string; helper: string; vehicle: string }
 const readExtra = (raw: string): ExtraCar[] => {
   try {
@@ -474,7 +485,7 @@ const readExtra = (raw: string): ExtraCar[] => {
             transport,
             driver: str(c?.driver).trim(),
             helper: transport !== 'internal' ? '' : str(c?.helper).trim(),
-            vehicle: transport === 'express' ? '' : str(c?.vehicle).trim(),
+            vehicle: noCar(transport) ? '' : str(c?.vehicle).trim(),
           } as ExtraCar;
         })
       : [];
@@ -539,13 +550,14 @@ function readHead(raw: any): Head {
   head.deliver_at = head.deliver_at.replace('T', ' ').slice(0, 16);
   head.load_at = head.load_at.slice(0, 10);
   if (head.transport !== 'internal') head.helper = '';
-  if (head.transport === 'express') head.vehicle = '';
+  if (noCar(head.transport)) head.vehicle = '';
   head.extra_vehicles = normExtra(head.extra_vehicles);
   return head;
 }
 // เงื่อนไขเดียวกับ sic_header_missing() ใน includes/site_item_check_delivery.php
 function headMissingOne(car: { transport: string; driver: string; vehicle: string }) {
   if (car.transport === 'express') return car.driver === '' ? 'ยังไม่เลือกบริษัทขนส่ง Express' : '';
+  if (car.transport === 'pickup') return pickupSplit(car.driver).name === '' ? 'ยังไม่ระบุชื่อคนมารับของ' : ''; // "เซล:" ยังไม่เลือกชื่อ = ขาด
   if (car.transport === 'external') return car.driver === '' ? 'ยังไม่ระบุชื่อคนขับหรือขนส่ง' : '';
   return car.driver === '' || car.vehicle === '' ? 'ยังไม่ระบุคนขับหรือทะเบียนรถ' : '';
 }
@@ -567,6 +579,7 @@ function headSummary(head: Head) {
 function headSummaryOne(head: Head) {
   if (head.transport === 'internal' && !head.driver && !head.vehicle && !head.helper) return 'ยังไม่ระบุคนขับและรถ';
   if (head.transport === 'express') return ['ขนส่ง Express', head.driver || 'ยังไม่เลือกบริษัท'].join(' · ');
+  if (head.transport === 'pickup') return ['รับของเอง', head.driver || 'ยังไม่ระบุชื่อคนรับ'].join(' · ');
   if (head.transport === 'external') return ['รถนอก', head.driver || 'ยังไม่ระบุ'].concat(head.vehicle ? ['ทะเบียน ' + head.vehicle] : []).join(' · ');
   return ['รถบริษัท', 'คนขับ ' + (head.driver || '-')].concat(head.helper ? ['คนรถ ' + head.helper] : [], ['ทะเบียน ' + (head.vehicle || '-')]).join(' · ');
 }
@@ -3459,12 +3472,13 @@ interface CardActions {
 
 /** บรรทัดรายละเอียดของรายการรับคืน 1 รายการ (เหมือน renderReturns ของหน้าเว็บ) */
 function returnMeta(r: ReturnItem) {
-  if (r.status === 'found')
-    return r.pin_do ? 'ขึ้นรถไปแล้วกับใบ ' + r.pin_do + ' · กดรับของคืนให้คนขับยืนยันรับกลับในใบนี้' : 'ส่งถึงหน้างานแล้ว กดรับของคืนเพื่อให้รอบถัดไปรับกลับ';
-  if (r.status === 'waiting' && r.pin_do)
-    return r.pin_left ? 'รถออกไปแล้วกับใบ ' + r.pin_do + ' · ห้ามส่ง คนขับต้องนำกลับ' : 'อยู่บนรถใบ ' + r.pin_do + ' รถยังไม่ออก · เอาของลงแล้วกดรับคืนแทนจัดส่ง';
-  if (r.status === 'waiting')
-    return (r.target_round ? 'ขึ้นในใบส่งรอบ ' + r.target_round + ' (' + r.target_do + ')' : 'รอรอบถัดไป (ยังไม่มีใบส่ง)') + (r.by ? ' · แจ้งโดย ' + r.by + ' ' + thaiDateTime(r.at) : '');
+  if (r.status !== 'picked') {
+    const all = !(num(r.use) > 0) && num(r.qty) >= num(r.sent) - 0.005;
+    return (num(r.sent) > 0 ? 'ขึ้นรถไป ' + fmt(num(r.sent)) + (num(r.use) > 0 ? ' · ใช้ ' + fmt(num(r.use)) : '') + ' · ' + (all ? 'เอากลับทั้งหมด' : 'เอากลับ ' + fmt(num(r.qty))) + ' · ' : '')
+      + (r.pin_do ? (r.pin_left ? 'ไปกับรถใบ ' + r.pin_do : 'อยู่บนรถใบ ' + r.pin_do + ' (รถยังไม่ออก)')
+        : r.status === 'found' ? 'อยู่หน้างาน ยังไม่แจ้งรับคืน'
+          : 'อยู่หน้างาน ' + (r.target_round ? 'รถรอบ ' + r.target_round + ' ไปรับ' : 'รอรถรอบถัดไปรับ'));
+  }
   if (isWhPick(r))
     return 'คลังรับคืนแล้ว · กดโดย ' + r.picked_by.replace(/\s*\(คลังรับคืน\)$/, '') + ' ' + thaiDateTime(r.picked_at) + (returnShort(r) ? ' · รับไม่ครบ ที่เหลือรอรอบถัดไป' : '');
   return (/\(กดแทนจัดส่ง\)$/.test(r.picked_by || '') ? 'รับคืนแทนจัดส่งแล้ว' : 'คนขับรับคืนแล้ว') + ' รอบ ' + r.round + (r.do ? ' (' + r.do + ')' : '') + ' · ' + r.picked_by + ' ' + thaiDateTime(r.picked_at)
@@ -3496,9 +3510,13 @@ function NoteHist({ tr, act }: { tr: Tr; act: CardActions }) {
 const RETURN_REASON: Record<string, string> = {
   deleted: 'ลบรายการแล้ว', cancel: 'ยกเลิกรายการ', refund: 'คืนร้าน', unused: 'ไม่ได้ใช้ในหน้างานนี้แล้ว', over: 'เก็บเข้าคลัง (เกินแผน)',
 };
+/** เหตุที่ต้องรับคืน · ยกเลิกบางจำนวน = บอกแผนที่เหลือ (เว็บ retReason) */
+const returnReason = (r: ReturnItem) => r.undo?.kind === 'store' ? 'เก็บเข้าคลัง'
+  : r.reason === 'cancel' && r.undo?.kind === 'plan' && !r.undo.full ? 'ลดแผนเหลือ ' + fmt(num(r.undo.from))
+    : RETURN_REASON[r.reason] || 'แก้จำนวนลด';
 const RETURN_STATUS: Record<string, { text: string; icon: 'alert-circle' | 'car' | 'checkmark-circle'; color: string; bg: string }> = {
   found: { text: 'ยังไม่แจ้งรับคืน', icon: 'alert-circle', color: C.bad, bg: C.badBg },
-  waiting: { text: 'รอคนขับรับคืน', icon: 'car', color: C.info, bg: C.infoBg },
+  waiting: { text: 'รอรับคืน', icon: 'car', color: C.info, bg: C.infoBg },
   picked: { text: 'รับคืนแล้ว', icon: 'checkmark-circle', color: '#fff', bg: C.ok },
 };
 
@@ -4409,7 +4427,7 @@ function WhReturnModal({ item, onSave, onClose }: { item: ReturnItem | null; onS
   useEffect(() => {
     if (item) {
       setQty(String(num(item.qty)));
-      setNote('');
+      setNote(item.pin_do && !item.pin_left ? 'เอาลงจากรถก่อนออก' : '');
       setErr('');
     }
   }, [item]);
@@ -5024,8 +5042,13 @@ export default function SiteItemCheckScreen() {
   async function runReturn(bd: Board, action: ReturnAction, fields: Record<string, string>) {
     try {
       const data = await bd.returnAction(action, fields);
+      // ยกเลิกรับคืนแล้วแผน/คลังเปลี่ยน = โหลดหน้าใหม่ (เหมือนเว็บ)
+      if (action === 'return_cancel' && data?.undo && data.undo !== 'none') {
+        bd.hooks.reload('ยกเลิกรับคืนแล้ว · ใช้ที่หน้างานแบบเดิม');
+        return true;
+      }
       const target = bd.returns.target;
-      bd.hooks.toast(action === 'return_cancel' ? 'ยกเลิกรอรับคืนแล้ว' : action === 'return_pick' ? 'รับคืนแทนจัดส่งแล้ว' : action === 'return_dismiss' ? 'ล้างรายการที่รับคืนแล้ว'
+      bd.hooks.toast(action === 'return_cancel' ? 'ยกเลิกรับคืนแล้ว · ใช้ที่หน้างานแบบเดิม' : action === 'return_pick' ? 'รับคืนแทนจัดส่งแล้ว' : action === 'return_dismiss' ? 'ล้างรายการที่รับคืนแล้ว'
         : action === 'return_pick_wh' ? 'คลังรับคืนแล้ว' + (num(data?.left) > 0 ? ' · ที่เหลือ ' + fmt(num(data.left)) + ' รอรอบถัดไป' : '')
         : action === 'return_ack' ? 'คลังรับทราบแล้ว' : action === 'return_unpick_wh' ? 'ยกเลิกคลังรับคืนแล้ว'
         : 'แจ้งรับของคืนแล้ว · ' + (target ? 'ขึ้นในใบส่งรอบ ' + target.round : 'รอรอบถัดไป'));
@@ -5062,11 +5085,11 @@ export default function SiteItemCheckScreen() {
     }
     const left = bd.roundProgress(round).left;
     // ขนส่ง Express: จบรอบ = ใบส่งของคันนั้นส่งสำเร็จทันที (เหมือนเว็บ)
-    const express = headCars(bd.rounds[round].savedHead).some((car) => car.transport === 'express');
+    const express = headCars(bd.rounds[round].savedHead).some((car) => noCar(car.transport)); // ขนส่ง Express / รับของเอง
     Alert.alert(
       'ยืนยันจบรอบ ' + round + '?',
       (left > 0 ? 'ยังค้างขึ้น ' + left + ' รายการ (ส่งรอบถัดไป)\n' : '') +
-        (express ? 'ขนส่ง Express: ใบส่งของจะเป็นส่งสำเร็จทันที (ปิดใบ)\n' : '') +
+        (express ? 'ขนส่ง Express / รับของเอง: ใบส่งของจะเป็นส่งสำเร็จทันที (ปิดใบ)\n' : '') +
         'จบแล้วหน้าแจ้งจัดงานไม่แสดงรอบนี้ · ' +
         (bd.canEditRound ? 'แก้ต่อได้ที่ปุ่มแก้ไข' : 'แก้ต่อได้เฉพาะคนที่มีสิทธิ์แก้ไขรอบ'),
       [
@@ -5102,9 +5125,18 @@ export default function SiteItemCheckScreen() {
     ]);
   }
   function askCancelReturn(bd: Board, r: ReturnItem) {
-    Alert.alert('ยกเลิกรอรับคืน?', r.name + ' ' + fmt(r.qty) + unitText(r.unit), [
+    const undo = r.undo;
+    const bar = bd.saveBar();
+    if (undo && undo.kind !== 'none' && (bar.show || bar.dirty)) {
+      bd.hooks.toast('มีที่แก้ค้างอยู่ กดบันทึกก่อน แล้วค่อยกดยกเลิก', true);
+      return;
+    }
+    const more = undo?.kind === 'plan' ? (undo.full ? '\nรายการที่ยกเลิกไว้กลับมา แผน ' + fmt(num(undo.to)) : '\nแผน ' + fmt(num(undo.from)) + ' กลับเป็น ' + fmt(num(undo.to)))
+      : undo?.kind === 'store' ? '\nเอาออกจากคลังเกิน ' + fmt(r.qty) + ' ด้วย'
+        : undo?.kind === 'unused' ? '\nเอาป้ายไม่ได้ใช้ออกด้วย' : '';
+    Alert.alert(r.name, 'ไม่เอากลับ ' + fmt(r.qty) + unitText(r.unit) + ' ใช้ที่หน้างานแบบเดิม?' + more, [
       { text: 'ไม่ใช่', style: 'cancel' },
-      { text: 'ยกเลิกรอรับคืน', style: 'destructive', onPress: () => void runReturn(bd, 'return_cancel', { id: String(r.id) }) },
+      { text: 'ใช้ที่หน้างาน', style: 'destructive', onPress: () => void runReturn(bd, 'return_cancel', { id: String(r.id) }) },
     ]);
   }
 
@@ -5703,11 +5735,7 @@ export default function SiteItemCheckScreen() {
               )}
             </View>
             <Text style={s.returnTarget}>
-              {allDone
-                ? 'คนขับรับของคืนครบแล้ว'
-                : board.returns.target
-                  ? 'รอรับคืนจะขึ้นในใบส่งรอบ ' + board.returns.target.round + ' (' + board.returns.target.do + ')'
-                  : 'ยังไม่มีใบส่งรอบถัดไป · รอรับคืนจะขึ้นเมื่อออกใบส่งรอบถัดไป'}
+              {allDone ? 'รับของคืนครบแล้ว' : (board.canReturnWh ? 'คลังรับคืน = ของกลับถึงคลังแล้ว · ' : '') + 'ยกเลิก = ไม่เอากลับ ใช้ที่หน้างาน'}
             </Text>
             {(allDone && !retShowDone ? [] : boxList).map((r) => {
               const st = RETURN_STATUS[r.status] || RETURN_STATUS.found;
@@ -5724,7 +5752,7 @@ export default function SiteItemCheckScreen() {
                       {(r.status === 'picked' ? fmt(r.picked_qty) + (returnShort(r) ? ' จาก ' + fmt(r.qty) : '') : fmt(r.qty)) + unitText(r.unit)}
                     </Text>
                     <Chip
-                      text={RETURN_REASON[r.reason] || 'แก้จำนวนลด'}
+                      text={returnReason(r)}
                       color={['deleted', 'cancel', 'refund', 'unused'].includes(r.reason) ? C.warn : C.info}
                       bg={['deleted', 'cancel', 'refund', 'unused'].includes(r.reason) ? C.warnBg : C.infoBg}
                     />
@@ -5748,8 +5776,8 @@ export default function SiteItemCheckScreen() {
                     <Text style={[s.returnBtnText, { color: C.warn }]}>คลังรับทราบ</Text>
                   </TouchableOpacity>
                 )}
-                {/* ของอยู่หน้างาน (ไม่ได้อยู่บนรถ): คลังรับคืนเอง เซล/ช่างขนมาส่ง */}
-                {r.status === 'waiting' && !r.pin_do && board.canReturnWh && (
+                {/* ทุกแถวที่ยังรอ กดได้ รวมที่รถออกไปแล้ว (เว็บ 19 ธ.ค. 69) */}
+                {r.status !== 'picked' && board.canReturnWh && (
                   <TouchableOpacity style={[s.returnBtn, { borderColor: C.info }]} onPress={() => setWhPick(r)} accessibilityRole="button" accessibilityLabel={'คลังรับคืน ' + r.name}>
                     <Text style={[s.returnBtnText, { color: C.info }]}>คลังรับคืน</Text>
                   </TouchableOpacity>
@@ -5757,15 +5785,15 @@ export default function SiteItemCheckScreen() {
                 {r.status === 'found' && (
                   <TouchableOpacity style={s.returnBtn} onPress={() => void runReturn(board, 'return_request', { found: String(r.id) })} accessibilityRole="button" accessibilityLabel={'รับของคืน ' + r.name}>
                     <Ionicons name="arrow-undo" size={13} color={C.bad} />
-                    <Text style={s.returnBtnText}>รับของคืน</Text>
+                    <Text style={s.returnBtnText}>แจ้งรับคืน</Text>
                   </TouchableOpacity>
                 )}
-                {r.status === 'waiting' && !!r.pin_do && !r.pin_left && (
+                {r.status === 'waiting' && !!r.pin_do && !r.pin_left && !board.canReturnWh && (
                   <TouchableOpacity style={s.returnBtn} onPress={() => askPickHere(board, r)} accessibilityRole="button" accessibilityLabel={'รับคืนแทนจัดส่ง ' + r.name}>
                     <Text style={s.returnBtnText}>รับคืนแทนจัดส่ง</Text>
                   </TouchableOpacity>
                 )}
-                {r.status === 'waiting' && !r.pin_do && (
+                {r.status !== 'picked' && (
                   <TouchableOpacity onPress={() => askCancelReturn(board, r)} hitSlop={8} accessibilityRole="button" accessibilityLabel={'ยกเลิกรอรับคืน ' + r.name}>
                     <Text style={s.returnCancel}>ยกเลิก</Text>
                   </TouchableOpacity>
@@ -6335,6 +6363,7 @@ export default function SiteItemCheckScreen() {
     const set = (patch: Partial<Head>) => setHeadDraft((h) => (h ? { ...h, ...patch } : h));
     const external = d.transport === 'external';
     const express = d.transport === 'express';
+    const pickup = d.transport === 'pickup';
     const datePart = d.deliver_at ? d.deliver_at.slice(0, 10) : '';
     const timePart = d.deliver_at ? d.deliver_at.slice(11, 16) : '';
     const staffSet = new Set(b.transport.users);
@@ -6343,6 +6372,31 @@ export default function SiteItemCheckScreen() {
     // รถคันที่ 2 ขึ้นไป (ร่างในป๊อปอัป · คันว่างตัดทิ้งตอนตกลง)
     const extras = readExtra(d.extra_vehicles);
     const setExtras = (list: ExtraCar[]) => set({ extra_vehicles: JSON.stringify(list) });
+    // รับของเอง: ปุ่ม ช่าง/เซล + ช่องชื่อ (ช่าง = พิมพ์ · เซล = เลือกจาก users ผ่าน choice saleKey) · onChange ได้ค่า driver ที่ต่อคำนำแล้ว
+    const pickupFields = (pu: { who: PickupWho; name: string }, onChange: (driver: string) => void, saleKey: string) => (
+      <>
+        <Text style={s.formLabel}>ใครมารับ</Text>
+        <View style={s.segment}>
+          {(['ช่าง', 'เซล'] as const).map((w) => (
+            <TouchableOpacity key={w} style={[s.segmentBtn, pu.who === w && s.segmentOn]} onPress={() => w !== pu.who && onChange(w + ':')}>
+              <Text style={[s.segmentText, pu.who === w && { color: C.primary }]}>{w}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+        <Text style={s.formLabel}>
+          {pu.who === 'เซล' ? 'ชื่อเซล' : 'ชื่อช่าง'} <Text style={{ color: C.bad }}>*</Text>
+        </Text>
+        {pu.who === 'เซล' ? (
+          <TouchableOpacity style={s.selectBox} onPress={() => setChoice(saleKey)}>
+            <Ionicons name="person-outline" size={15} color={C.muted} />
+            <Text style={[s.selectText, !pu.name && s.placeholder]}>{pu.name || 'เลือกเซล'}</Text>
+            <Ionicons name="chevron-down" size={15} color={C.muted} />
+          </TouchableOpacity>
+        ) : (
+          <TextInput style={s.textField} value={pu.name} onChangeText={(t) => onChange('ช่าง: ' + t)} maxLength={240} placeholder="พิมพ์ชื่อช่าง" placeholderTextColor={C.muted} />
+        )}
+      </>
+    );
     const setCount = (n: number) => {
       const list = extras.slice(0, Math.max(0, n - 1));
       while (list.length < n - 1) list.push({ transport: 'internal', driver: '', helper: '', vehicle: '' });
@@ -6390,9 +6444,13 @@ export default function SiteItemCheckScreen() {
     const takenBy = (slot: string, kind: 'person' | 'vehicle', value: string) => slots.find((x) => x.key !== slot && x.kind === kind && !!x.value && x.value === value)?.label || '';
     const pick = choice.startsWith('x:') ? { idx: Number(choice.split(':')[1]), field: choice.split(':')[2] } : { idx: -1, field: choice };
     // ขนส่ง Express: เลือกบริษัท (choice 'express' / 'x:i:express') เก็บในช่อง driver
-    const pickField = pick.field === 'express' ? 'driver' : pick.field;
-    const curVal = pick.idx < 0 ? str((d as any)[pickField]) : str((extras[pick.idx] as any)?.[pickField]);
-    const setVal = (v: string) => {
+    //   รับของเอง เซล (choice 'sale' / 'x:i:sale') = เลือกจาก users เก็บ "เซล: ชื่อ" ในช่อง driver
+    const isSale = pick.field === 'sale';
+    const pickField = pick.field === 'express' || isSale ? 'driver' : pick.field;
+    const rawVal = pick.idx < 0 ? str((d as any)[pickField]) : str((extras[pick.idx] as any)?.[pickField]);
+    const curVal = isSale ? pickupSplit(rawVal).name : rawVal;
+    const setVal = (v0: string) => {
+      const v = isSale ? pickupJoin('เซล', v0) : v0;
       if (pick.idx < 0) set({ [pickField]: v } as Partial<Head>);
       else setExtras(extras.map((car, j) => (j === pick.idx ? { ...car, [pickField]: v } : car)));
     };
@@ -6448,10 +6506,10 @@ export default function SiteItemCheckScreen() {
               style={[s.btn, s.btnPrimary]}
               onPress={() => {
                 const head: Head = {
-                  transport: express ? 'express' : external ? 'external' : 'internal',
+                  transport: pickup ? 'pickup' : express ? 'express' : external ? 'external' : 'internal',
                   driver: d.driver.trim(),
-                  helper: external || express ? '' : d.helper.trim(),
-                  vehicle: express ? '' : d.vehicle.trim(),
+                  helper: external || express || pickup ? '' : d.helper.trim(),
+                  vehicle: express || pickup ? '' : d.vehicle.trim(),
                   extra_vehicles: normExtra(d.extra_vehicles),
                   receiver: d.receiver.trim(),
                   organizer: d.organizer.trim(),
@@ -6497,13 +6555,13 @@ export default function SiteItemCheckScreen() {
           {extras.length > 0 && <Text style={s.carTitle}>คันที่ 1</Text>}
           <Text style={s.formLabel}>การขนส่ง</Text>
           <View style={s.segment}>
-            {(['internal', 'external', 'express'] as const).map((t) => (
+            {(['internal', 'external', 'express', 'pickup'] as const).map((t) => (
               <TouchableOpacity
                 key={t}
                 style={[s.segmentBtn, d.transport === t && s.segmentOn]}
                 onPress={() => set(t === d.transport ? {} : { transport: t, driver: '', vehicle: '', helper: '' })}
               >
-                <Ionicons name={t === 'internal' ? 'business-outline' : t === 'express' ? 'paper-plane-outline' : 'cube-outline'} size={15} color={d.transport === t ? C.primary : C.muted} />
+                <Ionicons name={t === 'internal' ? 'business-outline' : t === 'express' ? 'paper-plane-outline' : t === 'pickup' ? 'hand-left-outline' : 'cube-outline'} size={15} color={d.transport === t ? C.primary : C.muted} />
                 <Text style={[s.segmentText, d.transport === t && { color: C.primary }]}>{transportLabel(t)}</Text>
               </TouchableOpacity>
             ))}
@@ -6520,6 +6578,11 @@ export default function SiteItemCheckScreen() {
               </TouchableOpacity>
               <Text style={s.fieldHint}>เพิ่มบริษัทได้ที่หน้าเว็บ รายชื่อคนขับ แท็บ ขนส่ง Express</Text>
               <Text style={s.fieldHint}>ส่ง Express = ไม่ใช้รถ งานในตารางจัดส่งของรอบนี้จะถูกปลด ไปรอรอบใหม่</Text>
+            </>
+          ) : pickup ? (
+            <>
+              {pickupFields(pickupSplit(d.driver), (v) => set({ driver: v }), 'sale')}
+              <Text style={s.fieldHint}>รับของเอง = ไม่ใช้รถ งานในตารางจัดส่งของรอบนี้จะถูกปลด ไปรอรอบใหม่ · ยืนยันจบรอบแล้วใบส่งของเป็นส่งสำเร็จทันที</Text>
             </>
           ) : !external ? (
             <>
@@ -6566,7 +6629,7 @@ export default function SiteItemCheckScreen() {
                 </TouchableOpacity>
               </View>
               <View style={s.segment}>
-                {(['internal', 'external', 'express'] as const).map((t) => (
+                {(['internal', 'external', 'express', 'pickup'] as const).map((t) => (
                   <TouchableOpacity
                     key={t}
                     style={[s.segmentBtn, car.transport === t && s.segmentOn]}
@@ -6586,6 +6649,10 @@ export default function SiteItemCheckScreen() {
                     <Text style={[s.selectText, !car.driver && s.placeholder]}>{car.driver || 'เลือกบริษัทขนส่ง'}</Text>
                     <Ionicons name="chevron-down" size={15} color={C.muted} />
                   </TouchableOpacity>
+                </>
+              ) : car.transport === 'pickup' ? (
+                <>
+                  {pickupFields(pickupSplit(car.driver), (v) => setExtras(extras.map((c, j) => (j === i ? { ...c, driver: v } : c))), 'x:' + i + ':sale')}
                 </>
               ) : car.transport === 'internal' ? (
                 <>
@@ -6720,6 +6787,18 @@ export default function SiteItemCheckScreen() {
           searchable
           onPick={(v) => {
             pickVehicle(v);
+            setChoice('');
+          }}
+          onClose={() => setChoice('')}
+        />
+        <ChoiceModal
+          visible={isSale}
+          searchable
+          title={'เลือกเซลที่มารับของ' + (pick.idx >= 0 ? ' คันที่ ' + (pick.idx + 2) : extras.length ? ' คันที่ 1' : '')}
+          options={withValue(b.transport.users.map((n) => ({ value: n, label: n })), curVal)}
+          value={curVal}
+          onPick={(v) => {
+            setVal(v);
             setChoice('');
           }}
           onClose={() => setChoice('')}
@@ -7698,7 +7777,7 @@ const s = StyleSheet.create({
   returnHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   returnTitle: { fontSize: 14, fontWeight: '800', color: C.bad },
   returnSum: { marginLeft: 'auto', fontSize: 12, fontWeight: '700' },
-  returnStatus: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 9, paddingVertical: 2, borderRadius: 999 },
+  returnStatus: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 9, paddingVertical: 2, borderRadius: 6 },
   returnStatusText: { fontSize: 11.5, fontWeight: '800' },
   returnTarget: { fontSize: 12, color: C.soft },
   returnItem: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: C.line, borderRadius: 12, padding: 10 },
@@ -7706,7 +7785,7 @@ const s = StyleSheet.create({
   returnName: { fontSize: 13, fontWeight: '700', color: C.text },
   returnQty: { fontSize: 13, fontWeight: '800', color: C.bad },
   returnMeta: { fontSize: 11.5, color: C.soft },
-  returnBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: 1, borderColor: C.bad, backgroundColor: '#fff' },
+  returnBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6, borderWidth: 1, borderColor: C.bad, backgroundColor: '#fff' },
   returnBtnText: { fontSize: 12, fontWeight: '800', color: C.bad },
   asGoodsBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: 1, borderColor: C.primary, backgroundColor: '#fff' },
   asGoodsBtnText: { fontSize: 12, fontWeight: '800', color: C.primary },
