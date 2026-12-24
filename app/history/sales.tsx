@@ -27,6 +27,7 @@ import { API_BASE, IMG_BASE_URL } from "../../constants/config";
 import { formatShortThaiDate } from "../../components/DateTimeField";
 import { useAuth } from "../_layout";
 import WriteReportScreen from "../(tabs)/write_report";
+import { withPass } from "../../service/salesFiles";
 
 const PRIMARY_COLOR = "#2563eb";
 const SUCCESS_COLOR = "#10b981";
@@ -638,7 +639,7 @@ export default function HistorySales() {
   };
 
   const imageUrl = (filename: string) =>
-    `${IMG_BASE_URL}/${encodeURIComponent(filename.trim())}`;
+    withPass(`${IMG_BASE_URL}/${encodeURIComponent(filename.trim())}`);
 
   const openImage = (filename: string) => {
     Linking.openURL(imageUrl(filename)).catch(() =>

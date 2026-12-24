@@ -33,6 +33,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { API_MODULES, IMG_BASE_URL } from "../constants/config";
 import { OwnerGroupHead } from "./OwnerTag";
+import { withPass } from "../service/salesFiles";
 
 const SV_API = `${API_MODULES}/sales_visit_API_mobile.php`;
 const PRIMARY = "#1d5fd6";
@@ -348,7 +349,7 @@ export function ExpenseClaimTab({
   };
 
   // ── ส่วนแสดงผลกล่อง (เหมือนฟอร์มรายงาน) ──
-  const openUpload = (file: string) => Linking.openURL(`${IMG_BASE_URL}/${encodeURIComponent(file)}`);
+  const openUpload = (file: string) => Linking.openURL(withPass(`${IMG_BASE_URL}/${encodeURIComponent(file)}`));
   const renderThumb = (key: string, o: { uri?: string; name: string; onOpen?: () => void; onRemove?: () => void }) => (
     <View key={key} style={s.slipThumbWrap}>
       <TouchableOpacity activeOpacity={0.8} onPress={o.onOpen} disabled={!o.onOpen}>
@@ -389,7 +390,7 @@ export function ExpenseClaimTab({
           <View style={s.thumbWrap}>
             {existing.map((d) =>
               renderThumb(`doc-${d.file}`, {
-                uri: `${IMG_BASE_URL}/${encodeURIComponent(d.file)}`,
+                uri: withPass(`${IMG_BASE_URL}/${encodeURIComponent(d.file)}`),
                 name: d.file,
                 onOpen: () => openUpload(d.file),
                 onRemove: () => removeExisting(cat, entry.key, d.file),
@@ -579,7 +580,7 @@ export function ExpenseClaimTab({
               </View>
               {files.length > 0 && (
                 <View style={[s.thumbWrap, { marginTop: 8 }]}>
-                  {files.map((f) => renderThumb(`c${c.id}-${f.file}`, { uri: `${IMG_BASE_URL}/${encodeURIComponent(f.file)}`, name: f.file, onOpen: () => openUpload(f.file) }))}
+                  {files.map((f) => renderThumb(`c${c.id}-${f.file}`, { uri: withPass(`${IMG_BASE_URL}/${encodeURIComponent(f.file)}`), name: f.file, onOpen: () => openUpload(f.file) }))}
                 </View>
               )}
               {mine && (

@@ -38,6 +38,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { API_BASE, API_TASKS_URL } from "../../constants/config";
 import { useAuth } from "../_layout";
+import { loadFilePass } from "../../service/salesFiles";
 
 // 🎨 ธีมเดียวกับหน้า login (app/index.tsx): น้ำเงินเข้ม -> น้ำเงิน -> ฟ้า — แถบหัวทุกหน้า + หัว sidebar
 const THEME_GRADIENT = ["#0a1f5c", "#1d4ed8", "#0ea5e9"] as const;
@@ -48,6 +49,9 @@ const THEME_BLUE = "#1d4ed8";
 // ------------------------------------------------------
 // icon = ไอคอนหัวหมวด · colors = สีประจำหมวด [สีต้น, สีปลาย] ไล่จากซ้ายไปขวา ใช้กับหัวหมวด/แถบเมนูที่เปิดอยู่
 // (สีต้นใช้เป็นสีไอคอน + กล่องไอคอนสีอ่อนของเมนูที่ยังไม่ได้เปิด)
+/** ตำแหน่งที่ใช้ระบบงานขายในแอปได้ ต้องตรงกับ sales_can() ใน tjc-api/includes/sales_core_lib.php ซึ่งเป็นตัวกันจริง */
+const SALES_ROLES = ["admin", "Sell", "Marketing"];
+
 const MENU_GROUPS: {
   id: string;
   title: string;
@@ -61,6 +65,14 @@ const MENU_GROUPS: {
     icon: "person-circle",
     colors: ["#1e40af", "#60a5fa"], // สีหลักของธีม (น้ำเงิน)
     items: ["Profile"],
+  },
+  // ระบบงานขายใหม่ — อยู่บนสุดต่อจากหน้าหลัก พนักงานขายเปิดทุกวัน
+  {
+    id: "sales_group",
+    title: "หมวดงานขาย",
+    icon: "briefcase",
+    colors: ["#1d4ed8", "#60a5fa"],
+    items: ["sales"],
   },
   // 3 หมวดงานโครงการต่อจากหน้าหลัก (โครงการ / บัญชีลูกหนี้ / เอกสาร PO-AX)
   {
@@ -521,6 +533,10 @@ function CustomDrawerContent(props: any) {
 // ... (DrawerLayout เหมือนเดิม แต่เช็คชื่อ route ให้ตรงกับ MENU_GROUPS ด้านบน) ...
 export default function DrawerLayout() {
   const { user, isLoading } = useAuth();
+  // บัตรผ่านเปิดรูปและสลิปงานขายในหน้าจอเดิม (เปิดแอปมาโดยล็อกอินค้างไว้)
+  useEffect(() => {
+    if (user?.id) void loadFilePass();
+  }, [user?.id]);
   // ✅ 1. เพิ่มตัวแปรเก็บสถานะ Badge
 
   const [immigrationBadge, setImmigrationBadge] = useState(0);
@@ -771,6 +787,15 @@ export default function DrawerLayout() {
         name="write_report"
         // คง route ไว้สำหรับเปิดฟอร์มแก้ไขจากระบบเยี่ยมลูกค้า แต่ไม่แสดงในเมนูด้านข้าง
         options={{ ...getDrawerOptions("รายงานฝ่ายขาย", "create", "Report.php"), drawerItemStyle: { display: "none" as const } }}
+      />
+      {/* ระบบงานขายใหม่ (งานวันนี้ / จัดการแผนงาน / เบิกค่าใช้จ่าย) — มีแถบบนของตัวเอง ยืนยันตัวด้วย token */}
+      <Drawer.Screen
+        name="sales"
+        options={{
+          ...getDrawerOptions("งานขาย", "briefcase", ""),
+          drawerItemStyle: SALES_ROLES.includes(user?.role ?? "") ? styles.drawerItem : { display: "none" as const },
+          headerShown: false,
+        }}
       />
       {/* ระบบเยี่ยมลูกค้าเซลส์ (เว็บ sales_visit_map.php) — แผนที่เช็คอิน + แผนงานวันนี้ */}
       <Drawer.Screen

@@ -1,6 +1,7 @@
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import * as LocalAuthentication from "expo-local-authentication";
 import { LinearGradient } from "expo-linear-gradient";
+import { StatusBar } from "expo-status-bar";
 import * as SecureStore from "expo-secure-store";
 import React, { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
@@ -361,6 +362,8 @@ function Backdrop({ children }: { children: ReactNode }) {
       end={{ x: 1, y: 1 }}
       style={[styles.backdrop, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 16 }]}
     >
+      {/* พื้นน้ำเงินเข้ม หน้าข้างใต้อาจตั้งแถบบนเป็นสีเข้มไว้ */}
+      <StatusBar style="light" />
       {children}
     </LinearGradient>
   );

@@ -23,6 +23,7 @@ import { API_BASE, IMG_BASE_URL } from "../../constants/config";
 // 🌟 รูปแบบวันที่สั้น "d/m/yy" มาตรฐานเดียวกันทั้งแอป แทน toLocaleDateString("th-TH")/ชื่อเดือนย่อ
 import { formatShortThaiDate } from "../../components/DateTimeField";
 import { useAuth } from "../_layout";
+import { withPass } from "../../service/salesFiles";
 
 // โทนน้ำเงินชุดเดียวกับ sidebar / หน้า login (navy → blue → sky)
 const PRIMARY_COLOR = "#1d4ed8";
@@ -740,7 +741,7 @@ export default function ManagerSales() {
 
   const openImage = (filename: string) => {
     if (!filename) return;
-    const fullUrl = `${IMG_BASE_URL}/${filename.trim()}`;
+    const fullUrl = withPass(`${IMG_BASE_URL}/${filename.trim()}`);
     Linking.openURL(fullUrl).catch(() =>
       Alert.alert("Error", "เปิดไฟล์ไม่ได้"),
     );
@@ -759,7 +760,7 @@ export default function ManagerSales() {
         <View style={[styles.evrThumb, { borderColor: color }]}>
           {isImg ? (
             <Image
-              source={{ uri: `${IMG_BASE_URL}/${encodeURIComponent(d.file)}` }}
+              source={{ uri: withPass(`${IMG_BASE_URL}/${encodeURIComponent(d.file)}`) }}
               style={styles.evThumbImg}
             />
           ) : (

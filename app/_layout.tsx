@@ -10,6 +10,9 @@ import { AutoUpdate } from "../components/AutoUpdate";
 import { API_BASE } from "../constants/config";
 import { homeRoute } from "../service/homePage";
 import { unregisterPush, usePushNotifications } from "../service/push";
+import { salesApi } from "../service/salesApi";
+import { getSalesToken, setSalesToken } from "../service/salesToken";
+import { clearFilePass, loadFilePass } from "../service/salesFiles";
 
 // เมนูข้าง (react-native-drawer-layout 4.2.12 ล่าสุด) ส่ง dependency array ให้ hook ของ Reanimated 4.7
 // ซึ่งบนมือถือไม่ใช้อยู่แล้ว จึงขึ้นคำเตือนทุกครั้งที่เปิดแอป — ไม่ใช่โค้ดของเรา และไม่มีผลกับการทำงาน
@@ -106,7 +109,8 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
         },
       );
 
-      console.log("👉 Server ตอบกลับ:", res.data);
+      // ห้าม log คำตอบทั้งก้อน — มี token ของระบบงานขายอยู่ในนั้น
+      console.log("👉 Server ตอบกลับ:", res.data?.status);
 
       if (res.data.status === "success") {
         const userData: UserData = {
@@ -117,6 +121,11 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
           avatar: res.data.avatar || "",
           allowed_pages: res.data.allowed_pages || [],
         };
+        // token ของจอขาย (เซิร์ฟเวอร์รุ่นเก่าไม่ส่งมา = ล้างของคนก่อนหน้าออก)
+        await setSalesToken(res.data.sales_token ? String(res.data.sales_token) : null); // "token" เป็นของระบบ token กลาง (mobile_auth.php) ไม่ใช่ของจอขาย
+        // บัตรผ่านเปิดรูปและสลิปงานขายในหน้าจอเดิม (ของคนก่อนหน้าทิ้งไป)
+        await clearFilePass();
+        void loadFilePass();
         // อนิเมชั่นของหน้า login error ไม่ควรทำให้ล็อกอินล้ม
         if (beforeCommit) await beforeCommit(userData).catch(() => {});
         setUser(userData);
@@ -136,6 +145,10 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
   const signOut = async () => {
     // เอาเครื่องนี้ออกจากผู้รับแจ้งเตือนของคนนี้ (ไม่รอผล ออกจากระบบได้ทันที)
     if (user?.id) void unregisterPush(user.id);
+    // ยกเลิก token ของจอขายบนเซิร์ฟเวอร์ แล้วล้างจากเครื่อง (เน็ตหลุดก็ล้างเครื่องนี้เสมอ)
+    if (await getSalesToken()) void salesApi.logout().catch(() => {});
+    await setSalesToken(null);
+    await clearFilePass();
     setUser(null);
     await AsyncStorage.removeItem("user");
   };
