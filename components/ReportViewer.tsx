@@ -6,6 +6,7 @@ import { Ionicons } from "@expo/vector-icons";
 import MapView, { Marker } from "react-native-maps";
 import * as Location from "expo-location";
 import { IMG_BASE_URL } from "../constants/config";
+import { withPass } from "../service/salesFiles";
 
 const PRIMARY = "#1d5fd6";
 const LOST_STATUS = "ไม่ได้งาน"; // ค่าเดียวกับที่บันทึกจากหน้ารายงาน
@@ -223,7 +224,7 @@ export function ReportViewer({ visible, report, loading, planTitle, planPlace, p
                 {photos.length > 0 && (
                   <View style={s.photoRow}>
                     {photos.map((f) => {
-                      const url = `${IMG_BASE_URL}/${encodeURIComponent(f)}`;
+                      const url = withPass(`${IMG_BASE_URL}/${encodeURIComponent(f)}`);
                       return (
                         <TouchableOpacity key={f} onPress={() => setPhoto(url)}>
                           <Image source={{ uri: url }} style={s.photo} />

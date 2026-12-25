@@ -45,6 +45,7 @@ import {
 } from "../../components/SalesVisitBoard";
 import { API_BASE, API_MODULES, IMG_BASE_URL } from "../../constants/config";
 import { useAuth } from "../_layout";
+import { withPass } from "../../service/salesFiles";
 
 // 📋 ระบบเยี่ยมลูกค้าเซลส์ (เว็บ Report.php 2–3 ธ.ค. 69) — แผนงานวันนี้ / รูปถ่ายหน้างาน / ได้งาน-ไม่ได้งาน
 const SV_API = `${API_MODULES}/sales_visit_API_mobile.php`;
@@ -1723,7 +1724,7 @@ export default function WriteReportScreen({
   );
 
   const openUpload = (file: string) =>
-    Linking.openURL(`${IMG_BASE_URL}/${encodeURIComponent(file)}`);
+    Linking.openURL(withPass(`${IMG_BASE_URL}/${encodeURIComponent(file)}`));
 
   // 📎 ส่วน "สลิป" หรือ "แนบเอกสาร" ในกล่องรอบ (หน้าตาเหมือนฟอร์มเว็บ Report.php)
   const renderRowSection = (cat: ExpenseCat, entry: ExpenseEntry, list: RowList) => {
@@ -1758,7 +1759,7 @@ export default function WriteReportScreen({
           <View style={styles.thumbWrap}>
             {legacy.map((f, i) =>
               renderThumb(`legacy-${f}-${i}`, {
-                uri: `${IMG_BASE_URL}/${encodeURIComponent(f)}`,
+                uri: withPass(`${IMG_BASE_URL}/${encodeURIComponent(f)}`),
                 name: f,
                 onOpen: () => openUpload(f),
                 onRemove:
@@ -1767,7 +1768,7 @@ export default function WriteReportScreen({
             )}
             {existing.map((d) =>
               renderThumb(`doc-${d.file}`, {
-                uri: `${IMG_BASE_URL}/${encodeURIComponent(d.file)}`,
+                uri: withPass(`${IMG_BASE_URL}/${encodeURIComponent(d.file)}`),
                 name: d.file,
                 onOpen: () => openUpload(d.file),
                 onRemove: () => removeExistingDoc(cat, entry.key, d.file),
@@ -2642,7 +2643,7 @@ export default function WriteReportScreen({
                           onPress={() => p.file && openUpload(p.file)}
                         >
                           <Image
-                            source={{ uri: p.uri || `${IMG_BASE_URL}/${encodeURIComponent(p.file || "")}` }}
+                            source={{ uri: p.uri || withPass(`${IMG_BASE_URL}/${encodeURIComponent(p.file || "")}`) }}
                             style={styles.slipThumb}
                           />
                           {p.lat !== undefined && (
