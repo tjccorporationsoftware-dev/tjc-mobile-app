@@ -175,8 +175,10 @@ export function AppLockGate({
     const isBoot = prev === undefined;
     let cancelled = false;
 
-    if (!userId) {
-      if (prev) clearLock(); // เพิ่งออกจากระบบ
+    // เว็บ (เปิดทดสอบที่ localhost:8081) ไม่มีที่เก็บลับ SecureStore อ่าน PIN ไม่ได้ทุกครั้ง
+    // ถ้าปล่อยลงไป จะเข้า catch แล้วสั่งออกจากระบบทันทีหลังล็อกอิน · ล็อก PIN มีไว้สำหรับมือถือ บนเว็บข้าม
+    if (!userId || Platform.OS === "web") {
+      if (prev && Platform.OS !== "web") clearLock(); // เพิ่งออกจากระบบ
       setRecord(null);
       setMode("none");
       return;
