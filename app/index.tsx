@@ -9,6 +9,7 @@ import {
   Easing,
   Image,
   Keyboard,
+  Platform,
   Pressable,
   ScrollView,
   StatusBar,
@@ -19,6 +20,7 @@ import {
   useWindowDimensions,
   View,
   type DimensionValue,
+  type ScrollViewInstance,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Defs, LinearGradient as SvgLinearGradient, Path, RadialGradient, Stop } from "react-native-svg";
@@ -482,6 +484,31 @@ export default function LoginScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const passRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const scrollRef = useRef<ScrollViewInstance>(null);
+
+  // Android: แป้นพิมพ์ขึ้นแล้วบังช่องรหัสผ่าน/ปุ่มเข้าสู่ระบบ
+  // - ถ้าระบบไม่ย่อจอให้ (แอปเต็มจอขอบถึงขอบ) เว้นที่ด้านล่างเท่าส่วนที่แป้นพิมพ์ทับจริง (วัดจากขอบล่างของหน้า)
+  // - แล้วเลื่อนลงสุด ให้เห็นทั้งช่องชื่อผู้ใช้ ช่องรหัสผ่าน และปุ่มเข้าสู่ระบบพร้อมกัน
+  // iOS ใช้ automaticallyAdjustKeyboardInsets เหมือนเดิม ไม่แตะ
+  const [kbPad, setKbPad] = useState(0);
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const show = Keyboard.addListener("keyboardDidShow", (e) => {
+      const kbTop = e.endCoordinates.screenY;
+      scrollRef.current?.measureInWindow((_x, y, _w, h) => {
+        setKbPad(Math.max(0, Math.round(y + h - kbTop)));
+        clearTimeout(t);
+        t = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
+      });
+    });
+    const hide = Keyboard.addListener("keyboardDidHide", () => setKbPad(0));
+    return () => {
+      clearTimeout(t);
+      show.remove();
+      hide.remove();
+    };
+  }, []);
 
   // หน้าเต็มจอ: ส่วนหัวได้พื้นที่ที่เหลือจากการ์ดฟอร์ม แล้วย่อโลโก้/ชื่อให้พอดีพื้นที่นั้นเอง
   // (heroSpace = ความสูงที่ใช้ได้ · heroContent = ความสูงจริงของโลโก้+ชื่อ ก่อนย่อ)
@@ -604,8 +631,9 @@ export default function LoginScreen() {
           คีย์บอร์ดขึ้น: iOS ใช้ automaticallyAdjustKeyboardInsets (ระบบเว้นที่ + เลื่อนหาช่องที่กำลังกรอกให้เอง)
           Android ระบบย่อจอเอง (windowSoftInputMode=adjustResize) แล้ว ScrollView เลื่อนหาช่องที่โฟกัสอยู่ */}
       <ScrollView
+        ref={scrollRef}
         style={{ flex: 1 }}
-        contentContainerStyle={{ flexGrow: 1 }}
+        contentContainerStyle={{ flexGrow: 1, paddingBottom: kbPad }}
         automaticallyAdjustKeyboardInsets
         keyboardShouldPersistTaps="handled"
         bounces={false}
